@@ -3,7 +3,8 @@
 This is an n8n community node. It lets you use [Geloky](https://geloky.com) in your n8n workflows.
 
 Geloky is a geocoding and distance service. It turns addresses into latitude and longitude, coordinates into
-addresses, and measures road distance and travel time, paid per lookup from a prepaid API wallet.
+addresses, and measures road distance and travel time, between two places or as a whole distance matrix, paid per
+lookup from a prepaid API wallet.
 
 [n8n](https://n8n.io/) is a [fair-code licensed](https://docs.n8n.io/sustainable-use-license/) workflow automation
 platform.
@@ -18,12 +19,15 @@ platform.
 
 ## Installation
 
-Follow the [installation guide](https://docs.n8n.io/integrations/community-nodes/installation/) in the n8n community
-nodes documentation. The package name is `n8n-nodes-geloky`.
+n8n has verified this node, so it installs from the nodes panel, on n8n Cloud and on self-hosted n8n. An owner or
+admin searches for **Geloky**, opens it under **More from the community** and presses **Install node**, as
+[n8n's guide to verified community nodes](https://docs.n8n.io/integrations/community-nodes/installation/verified-install/)
+shows. On n8n Cloud, verified community nodes must be turned on in the Admin Panel. On self-hosted n8n, you can also
+install the package `n8n-nodes-geloky` by name from **Settings → Community nodes**.
 
-n8n Cloud installs a community node only after n8n has verified it, and this one isn't verified yet. Until then, on
-n8n Cloud, call Geloky's REST API from an **HTTP Request** node, as
-[Geloky's guide shows](https://geloky.com/blog/geocode-addresses-in-n8n#on-n8n-cloud-the-http-request-node).
+For Geloky calls the node doesn't have, such as routes through several stops or the nearest location, an **HTTP
+Request** node calls Geloky's REST API with the same key, as
+[Geloky's guide shows](https://geloky.com/blog/geocode-addresses-in-n8n#the-rest-of-gelokys-api-the-http-request-node).
 
 ## Operations
 
@@ -32,10 +36,18 @@ n8n Cloud, call Geloky's REST API from an **HTTP Request** node, as
 | Geocode Address | An address, a place or a postal code | `latitude`, `longitude`, `coordinates`, `matched_address`, `map_url` | $0.001, found or not |
 | Reverse Geocode | Latitude and longitude, in decimal degrees | `address`, `type` (address, place, street or area), `distance_m`, `address_latitude`, `address_longitude`, `plus_code`, `map_url` | $0.001, found or not |
 | Calculate Distance | From and To: each an address, or a latitude and longitude such as `40.74838,-73.98485` | `distance`, `distance_units`, `travel_time_minutes`, `straight_line`, both ends' coordinates and matched addresses | $0.001, plus $0.001 for each end given as an address |
+| Calculate Distance Matrix | Origins and Destinations: one place per line, or separated by `\|`; leave Destinations empty to measure the origins within one list | An item for each pair: `origin`, `destination`, `distance`, `distance_units`, `travel_time_minutes`, `by_road`, `straight_line_distance`, both places' coordinates and matched addresses. Or one item with the grids | $0.001 per pair by road (in a straight line, per origin), plus $0.001 per address found |
 
 Calculate Distance has options for the vehicle (car, truck or walking), the units (miles or kilometers) and the route
 (fastest or shortest). With no road between the two ends, the distance is a straight line, `straight_line` is
 `true`, and there is no travel time.
+
+Calculate Distance Matrix measures every origin to every destination in one call: up to 500 places and 2,500 pairs by
+road (10,000 in a straight line). Its options are the vehicle (car, walking or a straight line), the units and the
+output: an item for each pair (the default), or one item with the `road_distance`, `travel_time` and `straight_line`
+grids, a row for each origin. A pair with no road between its places has `by_road: false`, no distance and a
+`message`; it costs nothing. The call's cost is on its first pair's `cost_usd` (0 on the others), so the sum is what
+the call cost.
 
 Every result has `found` and `cost_usd`:
 
@@ -120,6 +132,8 @@ Copy this and paste it into an empty workflow, then pick your Geloky credential 
 
 ## Version history
 
+- 0.2.0: Calculate Distance Matrix. The node's icon is the corrected Geloky mark. n8n has verified the node, and the
+  README says how to install it from the nodes panel.
 - 0.1.3: The key check uses Geloky's REST API instead of its MCP server. It's still free, and an empty wallet still
   passes.
 - 0.1.2: The README says what to do on n8n Cloud. Published through npm trusted publishing; the node is unchanged.

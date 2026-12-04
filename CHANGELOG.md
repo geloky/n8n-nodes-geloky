@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Calculate Distance Matrix: the road distance and travel time from every origin to every destination, or within one
+  list, with `POST /api/geo/distance-matrix`. An item for each pair, or one item with the grids.
+- The node's icon is the corrected Geloky mark: the beam's tip reaches the dot's centre, as on geloky.com.
+- n8n has verified the node (December 2026). The README says how to install it from the nodes panel, on n8n Cloud
+  too, and links the guide's section on calling the rest of Geloky's API from an HTTP Request node.
+
 ## 0.1.3
 
 - The credential's key check calls Geloky's free REST call `GET /api/geo/balance` instead of its MCP server, as n8n's

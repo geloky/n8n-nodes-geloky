@@ -10,7 +10,8 @@
  *
  * GELOKY_TEST_KEY needs about $0.05, GELOKY_EMPTY_KEY a balance of 0 and GELOKY_LOW_KEY $0.002.
  * The node always calls https://geloky.com; the test copy of dist/ points it at GELOKY_BASE.
- * n8n runs with --network host, so GELOKY_BASE must be reachable from this machine.
+ * n8n runs with --network host, so GELOKY_BASE must be reachable from this machine; a NAME.localhost base (a
+ * worktree's own site) is added to the container's hosts file.
  * N8N_IMAGE picks the n8n version (default n8nio/n8n:2.48.6). SHOW=1 prints n8n's raw output.
  */
 
@@ -198,6 +199,54 @@ const CASES = [
 		},
 	},
 	{
+		wf: workflow(
+			'distance matrix',
+			[{ origins: '350 5th Ave, New York, NY|40.7128,-74.0060', destinations: '40.7061,-74.0087\n40.7306,-73.9866' }],
+			{ operation: 'distanceMatrix', origins: '={{ $json.origins }}', destinations: '={{ $json.destinations }}' },
+		),
+		// 4 pairs by road and one address
+		cost: 0.005,
+		check: (out) => {
+			assert.equal(out.length, 4, 'an item for each pair');
+			assert.deepEqual(out.map((p) => p.destination), ['40.7061,-74.0087', '40.7306,-73.9866', '40.7061,-74.0087', '40.7306,-73.9866']);
+			assert.equal(out[0].origin, '350 5th Ave, New York, NY');
+			assert.match(out[0].origin_address, /350 5th/);
+			assert.ok(out.every((p) => p.found && p.by_road && p.distance > 0 && p.travel_time_minutes > 0 && p.straight_line_distance > 0));
+			assert.equal(out[0].distance_units, 'mi');
+			assert.deepEqual(out.map((p) => p.cost_usd), [0.005, 0, 0, 0], 'the call\'s cost on its first pair');
+		},
+	},
+	{
+		wf: workflow(
+			'distance matrix, one list in a straight line, as grids',
+			[{ origins: '40.7128,-74.0060|40.7061,-74.0087|40.7306,-73.9866' }],
+			{ operation: 'distanceMatrix', origins: '={{ $json.origins }}', options: { output: 'grids', vehicle: 'direct', units: 'km' } },
+		),
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			assert.equal(out[0].one_list, true);
+			assert.equal(out[0].units, 'km');
+			assert.equal(out[0].straight_line.length, 3);
+			assert.deepEqual(out[0].straight_line.map((row, i) => row[i]), [0, 0, 0]);
+			assert.equal(out[0].cost_usd, 0.003);
+		},
+	},
+	{
+		wf: workflow(
+			'distance matrix, nothing found',
+			[{ origins: 'qwxzv plmkq zzyt', destinations: '40.7061,-74.0087' }],
+			{ operation: 'distanceMatrix', origins: '={{ $json.origins }}', destinations: '={{ $json.destinations }}' },
+		),
+		cost: 0,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			assert.equal(out[0].found, false);
+			assert.match(out[0].message, /not found/);
+			assert.equal(out[0].cost_usd, 0);
+		},
+	},
+	{
 		wf: workflow('wrong key', [{ address: 'Paris' }], { operation: 'geocode', address: '={{ $json.address }}' }, 'wrong'),
 		error: /does not accept this API key/,
 	},
@@ -253,6 +302,7 @@ const docker = (script) =>
 		'docker',
 		[
 			'run', '--rm', '--network', 'host',
+			...(/\.localhost$/.test(new URL(BASE).hostname) ? ['--add-host', `${new URL(BASE).hostname}:127.0.0.1`] : []),
 			'-u', `${os.userInfo().uid}:${os.userInfo().gid}`,
 			'-v', `${home}:/home/node/.n8n`,
 			'-e', 'N8N_DIAGNOSTICS_ENABLED=false',

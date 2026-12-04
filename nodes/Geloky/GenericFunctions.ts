@@ -55,23 +55,25 @@ type GelokyAnswer =
 	| { data?: undefined; notFound: string };
 
 /**
- * GET from the REST API with the user's key. The API answers its errors with HTTP 200 and
- * {"code": "ERROR", "message": ...}: a wrong key or an empty wallet becomes an error, while
- * "not found" and "is empty" (nothing charged) come back as notFound, so one bad row doesn't
- * stop a whole list.
+ * GET from the REST API with the user's key, or POST a JSON body (the key stays in the query). The
+ * API answers its errors with HTTP 200 and {"code": "ERROR", "message": ...}: a wrong key or an
+ * empty wallet becomes an error, while "not found" and "is empty" (nothing charged) come back as
+ * notFound, so one bad row doesn't stop a whole list.
  */
 async function gelokyRequest(
 	this: IExecuteFunctions,
 	path: string,
 	qs: IDataObject,
 	itemIndex: number,
+	body?: IDataObject,
 ): Promise<GelokyAnswer> {
 	let response: unknown;
 	try {
 		response = await this.helpers.httpRequestWithAuthentication.call(this, 'gelokyApi', {
-			method: 'GET',
+			method: body ? 'POST' : 'GET',
 			url: `${BASE_URL}${path}`,
 			qs,
+			...(body ? { body } : {}),
 			json: true,
 			headers: { 'User-Agent': USER_AGENT },
 		});
@@ -107,7 +109,8 @@ async function gelokyRequest(
 			description: `Top up your API wallet at ${DASHBOARD_URL}, then run the workflow again.`,
 		});
 	}
-	if (/not found|is empty/i.test(message)) {
+	// "None of the 3 origins was found" and "Only 1 of the 4 places was found": the distance matrix's
+	if (/not found|is empty|was found/i.test(message)) {
 		return { notFound: message };
 	}
 	throw new NodeApiError(this.getNode(), response as JsonObject, {
@@ -320,4 +323,124 @@ export async function calculateDistance(this: IExecuteFunctions, i: number): Pro
 		destination_address: row.destination_address ?? null,
 		cost_usd: round((1 + addresses) * PRICE_USD, 3),
 	};
+}
+
+/** A list of places: one per line or separated by "|", or an array from an expression. */
+const placesOf = (value: unknown): string[] =>
+	(Array.isArray(value) ? value.map((v) => String(v ?? '')) : String(value ?? '').split(/[\r\n|]+/))
+		.map((text) => text.trim())
+		.filter((text) => text !== '');
+
+const numberOrNull = (value: unknown): number | null =>
+	value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+
+/**
+ * The distance matrix, with POST /api/geo/distance-matrix: the road distance and travel time from
+ * every origin to every destination, or within one list when Destinations is empty, and the
+ * straight line. $0.001 per pair by road (in a straight line, per origin) and per address found;
+ * pairs without a road, places not found and errors cost nothing. One item per pair, or one item
+ * with the API's grids.
+ */
+export async function distanceMatrix(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
+	const origins = placesOf(this.getNodeParameter('origins', i, ''));
+	const destinations = placesOf(this.getNodeParameter('destinations', i, ''));
+	const options = this.getNodeParameter('options', i, {}) as {
+		vehicle?: string;
+		units?: string;
+		output?: string;
+	};
+	const vehicle = ['auto', 'walk', 'direct'].includes(options.vehicle ?? '') ? options.vehicle : 'auto';
+	const units = options.units === 'km' ? 'km' : 'ml';
+	const unitsLabel = units === 'km' ? 'km' : 'mi';
+	const oneList = destinations.length === 0;
+	if (origins.length === 0 || (oneList && origins.length < 2)) {
+		return [
+			{
+				found: false,
+				origins,
+				destinations,
+				cost_usd: 0,
+				message: oneList
+					? 'A matrix needs two places: add a second origin, or destinations. Nothing was measured or charged.'
+					: 'The Origins value is empty, so nothing was measured or charged.',
+			},
+		];
+	}
+
+	const body: IDataObject = { origins, vehicle, units };
+	if (!oneList) {
+		body.destinations = destinations;
+	}
+	const answer = await gelokyRequest.call(this, '/api/geo/distance-matrix', {}, i, body);
+	if (answer.notFound !== undefined) {
+		return [{ found: false, origins, destinations, cost_usd: 0, message: answer.notFound }];
+	}
+	const data = (answer.data ?? {}) as IDataObject;
+	const lines = data.straight_line as Array<Array<number | null>> | undefined;
+	if (!Array.isArray(lines) || lines.length !== origins.length) {
+		return [
+			{
+				found: false,
+				origins,
+				destinations,
+				cost_usd: 0,
+				message: 'Geloky could not measure this matrix. Check the places and try again.',
+			},
+		];
+	}
+	const cost = round(Number(data.cost_usd ?? 0), 3);
+	if (options.output === 'grids') {
+		return [{ found: true, ...data, units: unitsLabel, cost_usd: cost }];
+	}
+
+	const from = (data.origins ?? []) as IDataObject[];
+	const to = (data.destinations ?? []) as IDataObject[];
+	const road = vehicle !== 'direct';
+	const roads = (data.road_distance ?? []) as Array<Array<number | null>>;
+	const times = (data.travel_time ?? []) as Array<Array<number | null>>;
+	const busy = new Set(
+		((data.unavailable ?? []) as Array<[number, number]>).map(([o, d]) => `${o}:${d}`),
+	);
+	const pairs: IDataObject[] = [];
+	from.forEach((o, a) => {
+		to.forEach((d, b) => {
+			if (oneList && a === b) {
+				return;
+			}
+			const found = o.found === true && d.found === true;
+			const length = road ? numberOrNull(roads[a]?.[b]) : null;
+			const line = numberOrNull(lines[a]?.[b]);
+			const pair: IDataObject = {
+				origin: String(o.name ?? origins[a]),
+				destination: String(d.name ?? destinations[b] ?? origins[b]),
+				found,
+				distance: road ? length : line,
+				distance_units: unitsLabel,
+				travel_time_minutes: road && length !== null ? numberOrNull(times[a]?.[b]) : null,
+				by_road: road && length !== null,
+				straight_line_distance: line,
+				origin_latitude: numberOrNull(o.latitude),
+				origin_longitude: numberOrNull(o.longitude),
+				origin_address: o.address ?? null,
+				destination_latitude: numberOrNull(d.latitude),
+				destination_longitude: numberOrNull(d.longitude),
+				destination_address: d.address ?? null,
+				cost_usd: 0,
+			};
+			if (!found) {
+				pair.message = o.found !== true ? 'The origin was not found.' : 'The destination was not found.';
+			} else if (road && length === null) {
+				pair.message = busy.has(`${a}:${b}`)
+					? 'Routing was busy: only the straight line was measured, at no charge. Run it again for the road distance.'
+					: 'No road leads between these places: only the straight line was measured, at no charge.';
+			}
+			pairs.push(pair);
+		});
+	});
+	// The call's cost on its first pair, 0 on the others: summing cost_usd over the items gives
+	// what the call cost.
+	if (pairs.length) {
+		pairs[0].cost_usd = cost;
+	}
+	return pairs;
 }
