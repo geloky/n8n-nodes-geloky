@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+- Calculate Route: the road route through 2 to 25 stops in the order given, each an address or a point, with
+  `GET /api/geo/route`: every leg and the total, optionally the shape to draw it. One item for the route, or one per
+  leg. $0.001 per leg and per different address.
+- Find Nearest Location: which of up to 500 locations is nearest to each item's customer, with
+  `POST /api/geo/nearest-location`. $0.003 a customer by road, $0.001 in a straight line, and $0.001 per different
+  address. Locations given as addresses are looked up on the first item only, then sent as the points found.
+- Find ZIP Codes Within Radius: every US ZIP code within up to 100 miles of a ZIP code, an address or a point, with
+  `GET /api/geo/zip-radius`. One item for the place, or one per ZIP code. $0.001 a place found and $0.001 an address.
+- Extra Columns on Geocode Address and Reverse Geocode: the time zone, and in the US the county, census tract and block
+  group, and congressional district, with the API's `fields`. $0.001 more a lookup.
+- Node version 2 groups the operations by resource (Geocoding, Distance, ZIP Code), as n8n asks of a node with more
+  than five. Nodes already in workflows stay version 1, with the one list of operations, and work as before.
+
 ## 0.2.0
 
 - Calculate Distance Matrix: the road distance and travel time from every origin to every destination, or within one

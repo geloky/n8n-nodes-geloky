@@ -87,7 +87,8 @@ const workflow = (title, rows, geloky, key = 'good', settings = {}) => {
 				id: 'a0000000-0000-4000-8000-000000000003',
 				name: 'Geloky',
 				type: 'CUSTOM.geloky',
-				typeVersion: 1,
+				// version 2 groups the operations by resource; version 1 is the one list of 0.2.0
+				typeVersion: geloky.resource ? 2 : 1,
 				position: [440, 0],
 				parameters: geloky,
 				credentials: credentialFor(key),
@@ -244,6 +245,240 @@ const CASES = [
 			assert.equal(out[0].found, false);
 			assert.match(out[0].message, /not found/);
 			assert.equal(out[0].cost_usd, 0);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: geocode with extra columns',
+			[{ address: '350 5th Ave, New York, NY' }, { address: 'qwxzv plmkq zzyt' }, { address: '' }],
+			{
+				resource: 'geocoding',
+				operation: 'geocode',
+				address: '={{ $json.address }}',
+				options: { extraColumns: ['timezone', 'county'] },
+			},
+		),
+		// a lookup with extra columns counts two, found or not
+		cost: 0.004,
+		check: (out) => {
+			assert.equal(out.length, 3);
+			assert.equal(out[0].found, true);
+			assert.equal(out[0].timezone, 'America/New_York');
+			assert.ok(['-05:00', '-04:00'].includes(out[0].utc_offset), String(out[0].utc_offset));
+			assert.equal(out[0].county, 'New York County');
+			assert.equal(out[0].county_fips, '36061');
+			assert.equal(out[0].match_level, 'building');
+			assert.equal('tract' in out[0], false, 'only the columns asked for');
+			assert.equal(out[0].cost_usd, 0.002);
+			assert.equal(out[1].found, false);
+			assert.equal(out[1].timezone, null);
+			assert.equal(out[1].cost_usd, 0.002);
+			assert.equal(out[2].cost_usd, 0);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: reverse geocode with extra columns',
+			[{ lat: '40.748377', lon: '-73.984854' }],
+			{
+				resource: 'geocoding',
+				operation: 'reverseGeocode',
+				latitude: '={{ $json.lat }}',
+				longitude: '={{ $json.lon }}',
+				options: { extraColumns: ['census', 'district'] },
+			},
+		),
+		cost: 0.002,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			assert.equal(out[0].found, true);
+			assert.match(String(out[0].tract), /^36061\d{6}$/);
+			assert.match(String(out[0].block_group), /^36061\d{7}$/);
+			assert.match(String(out[0].district), /^NY-\d+$/);
+			assert.equal(out[0].match_level, 'point');
+			assert.equal(out[0].cost_usd, 0.002);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: route through three stops, one an address',
+			[{ stops: '40.748377,-73.984854\n1 Liberty Plaza, New York, NY\n40.7306,-73.9866' }],
+			{ resource: 'distance', operation: 'calculateRoute', stops: '={{ $json.stops }}' },
+		),
+		// 2 legs and 1 address
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			const r = out[0];
+			assert.equal(r.found, true);
+			assert.equal(r.legs.length, 2);
+			assert.equal(r.legs[0].from, '40.748377,-73.984854');
+			assert.match(r.legs[0].to_address, /Liberty/);
+			assert.match(r.legs[1].from_address, /Liberty/);
+			assert.equal(r.legs[0].from_address, null);
+			assert.ok(Math.abs(r.distance - (r.legs[0].distance + r.legs[1].distance)) < 0.01, 'the total is the sum');
+			assert.ok(r.travel_time_minutes > 0);
+			assert.equal(r.straight_line, false);
+			assert.equal(r.distance_units, 'mi');
+			assert.equal('shape' in r, false);
+			assert.equal(r.cost_usd, 0.003);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: route by legs, in a straight line, with its shape',
+			[{ stops: '40.7128,-74.0060|40.7061,-74.0087|40.7306,-73.9866' }],
+			{
+				resource: 'distance',
+				operation: 'calculateRoute',
+				stops: '={{ $json.stops }}',
+				options: { output: 'legs', vehicle: 'direct', units: 'km', shape: 'geojson' },
+			},
+		),
+		cost: 0.002,
+		check: (out) => {
+			assert.equal(out.length, 2, 'an item for each leg');
+			assert.deepEqual(out.map((l) => l.leg), [1, 2]);
+			assert.ok(out.every((l) => l.straight_line === true && l.travel_time_minutes === null && l.distance > 0));
+			assert.equal(out[0].distance_units, 'km');
+			assert.deepEqual(out.map((l) => l.cost_usd), [0.002, 0]);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: routes that cannot be measured',
+			[
+				{ stops: '40.7128,-74.0060|qwxzv plmkq zzyt' },
+				{ stops: '40.7128,-74.0060' },
+				{ stops: Array.from({ length: 26 }, (_, k) => `40.${7000 + k},-74.0060`).join('|') },
+			],
+			{ resource: 'distance', operation: 'calculateRoute', stops: '={{ $json.stops }}' },
+		),
+		cost: 0,
+		check: (out) => {
+			assert.equal(out.length, 3);
+			assert.ok(out.every((r) => r.found === false && r.cost_usd === 0));
+			assert.match(out[0].message, /not found/);
+			assert.match(out[1].message, /at least two stops/);
+			assert.match(out[2].message, /up to 25 stops/);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: nearest location, a location address looked up once',
+			[
+				{ customer: '120 Franklin St, Brooklyn, NY 11222' },
+				{ customer: '40.6703,-73.9790' },
+				{ customer: '40.7447,-73.9485' },
+				{ customer: '' },
+			],
+			{
+				resource: 'distance',
+				operation: 'findNearestLocation',
+				customer: '={{ $json.customer }}',
+				locations: 'Queens Plaza, Long Island City, NY\n40.7178,-73.9871\n40.6831,-73.976',
+			},
+		),
+		// 3 road distances a customer, the customer's address once, and the location's address on the
+		// first item only
+		cost: 0.011,
+		check: (out) => {
+			assert.equal(out.length, 4);
+			assert.deepEqual(out.map((c) => c.cost_usd), [0.005, 0.003, 0.003, 0]);
+			assert.equal(out[0].found, true);
+			assert.equal(out[0].nearest_index, 0);
+			assert.equal(out[0].nearest_name, 'Queens Plaza, Long Island City, NY');
+			assert.ok(out[0].nearest_address);
+			assert.match(out[0].customer_address, /120 Franklin/);
+			assert.equal(out[0].by_road, true);
+			assert.ok(out[0].travel_time_minutes > 0 && out[0].distance > 0 && out[0].straight_line_distance > 0);
+			assert.equal(out[1].nearest_index, 2);
+			assert.equal(out[1].nearest_name, '40.6831,-73.976');
+			assert.equal(out[1].customer_address, null);
+			assert.equal(out[2].nearest_index, 0);
+			assert.equal(out[2].nearest_name, 'Queens Plaza, Long Island City, NY', 'the same name after the first item');
+			assert.equal(out[2].nearest_address, out[0].nearest_address, 'the address found on the first item');
+			assert.equal(out[3].found, false);
+			assert.match(out[3].message, /empty/);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: nearest location in a straight line, named locations from an expression',
+			[{ customer: '40.6703,-73.9790' }],
+			{
+				resource: 'distance',
+				operation: 'findNearestLocation',
+				customer: '={{ $json.customer }}',
+				locations:
+					'={{ [{ "name": "Lower East Side store", "latitude": 40.7178, "longitude": -73.9871 }, { "name": "Brooklyn store", "latitude": 40.6831, "longitude": -73.976 }] }}',
+				options: { vehicle: 'direct', units: 'km' },
+			},
+		),
+		cost: 0.001,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			assert.equal(out[0].found, true);
+			assert.equal(out[0].nearest_name, 'Brooklyn store');
+			assert.equal(out[0].by_road, false);
+			assert.equal(out[0].travel_time_minutes, null);
+			assert.equal(out[0].distance, out[0].straight_line_distance);
+			assert.equal(out[0].distance_units, 'km');
+			assert.equal(out[0].cost_usd, 0.001);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: ZIP codes within a radius',
+			[{ place: '60201' }, { place: '233 S Wacker Dr, Chicago, IL' }, { place: '00000' }, { place: '' }],
+			{ resource: 'zipCode', operation: 'findZipCodesWithinRadius', place: '={{ $json.place }}', radius: 1 },
+		),
+		// a place found, and an address $0.001 more
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 4);
+			assert.equal(out[0].found, true);
+			assert.equal(out[0].zip, '60201');
+			assert.equal(out[0].city, 'Evanston');
+			assert.ok(out[0].count >= 1 && out[0].count === out[0].zip_codes.length);
+			assert.equal(out[0].zip_codes[0].zip, '60201');
+			assert.equal(out[0].distance_units, 'mi');
+			assert.ok(out[0].data_release);
+			assert.equal(out[0].cost_usd, 0.001);
+			assert.equal(out[1].found, true);
+			assert.match(out[1].address, /Wacker/);
+			assert.ok(out[1].zip_codes.some((z) => z.zip.startsWith('606')));
+			assert.equal(out[1].cost_usd, 0.002);
+			assert.equal(out[2].found, false);
+			assert.match(out[2].message, /not in use/);
+			assert.equal(out[2].cost_usd, 0);
+			assert.equal(out[3].found, false);
+			assert.equal(out[3].cost_usd, 0);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: ZIP codes by ZIP code, people only, in km; and a radius too big',
+			[{ place: '60201', radius: 2 }, { place: '60201', radius: 170 }],
+			{
+				resource: 'zipCode',
+				operation: 'findZipCodesWithinRadius',
+				place: '={{ $json.place }}',
+				radius: '={{ $json.radius }}',
+				options: { output: 'zips', peopleOnly: true, units: 'km' },
+			},
+		),
+		cost: 0.001,
+		check: (out) => {
+			assert.ok(out.length >= 2, String(out.length));
+			const zips = out.slice(0, -1);
+			assert.ok(zips.every((z) => z.found && /^\d{5}$/.test(z.zip) && z.people > 0 && z.distance_units === 'km'));
+			assert.equal(zips[0].cost_usd, 0.001);
+			assert.ok(zips.slice(1).every((z) => z.cost_usd === 0));
+			const big = out[out.length - 1];
+			assert.equal(big.found, false);
+			assert.match(big.message, /up to 100 miles/);
+			assert.equal(big.cost_usd, 0);
 		},
 	},
 	{

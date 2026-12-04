@@ -2,9 +2,11 @@
 
 This is an n8n community node. It lets you use [Geloky](https://geloky.com) in your n8n workflows.
 
-Geloky is a geocoding and distance service. It turns addresses into latitude and longitude, coordinates into
-addresses, and measures road distance and travel time, between two places or as a whole distance matrix, paid per
-lookup from a prepaid API wallet.
+Geloky is a geocoding and distance service. It turns addresses into latitude and longitude, with the time zone,
+county and census tract if you like, and coordinates into addresses. It measures road distance and travel time between
+two places, as a whole distance matrix or along a route through several stops, finds which of your locations is
+nearest to each customer, and lists the US ZIP codes within a radius. Everything is paid per lookup from a prepaid API
+wallet.
 
 [n8n](https://n8n.io/) is a [fair-code licensed](https://docs.n8n.io/sustainable-use-license/) workflow automation
 platform.
@@ -25,20 +27,32 @@ admin searches for **Geloky**, opens it under **More from the community** and pr
 shows. On n8n Cloud, verified community nodes must be turned on in the Admin Panel. On self-hosted n8n, you can also
 install the package `n8n-nodes-geloky` by name from **Settings → Community nodes**.
 
-For Geloky calls the node doesn't have, such as routes through several stops or the nearest location, an **HTTP
-Request** node calls Geloky's REST API with the same key, as
+For a Geloky call the node doesn't have, an **HTTP Request** node calls Geloky's REST API with the same key, as
 [Geloky's guide shows](https://geloky.com/blog/geocode-addresses-in-n8n#the-rest-of-gelokys-api-the-http-request-node).
 
 ## Operations
 
-| Operation | What you give it | What you get | Cost |
-| --- | --- | --- | --- |
-| Geocode Address | An address, a place or a postal code | `latitude`, `longitude`, `coordinates`, `matched_address`, `map_url` | $0.001, found or not |
-| Reverse Geocode | Latitude and longitude, in decimal degrees | `address`, `type` (address, place, street or area), `distance_m`, `address_latitude`, `address_longitude`, `plus_code`, `map_url` | $0.001, found or not |
-| Calculate Distance | From and To: each an address, or a latitude and longitude such as `40.74838,-73.98485` | `distance`, `distance_units`, `travel_time_minutes`, `straight_line`, both ends' coordinates and matched addresses | $0.001, plus $0.001 for each end given as an address |
-| Calculate Distance Matrix | Origins and Destinations: one place per line, or separated by `\|`; leave Destinations empty to measure the origins within one list | An item for each pair: `origin`, `destination`, `distance`, `distance_units`, `travel_time_minutes`, `by_road`, `straight_line_distance`, both places' coordinates and matched addresses. Or one item with the grids | $0.001 per pair by road (in a straight line, per origin), plus $0.001 per address found |
+The operations are grouped by resource: **Geocoding**, **Distance** and **ZIP Code**. A Geloky node added to a
+workflow before 0.3.0 keeps its one list of operations (node version 1) and works as before.
 
-Calculate Distance has options for the vehicle (car, truck or walking), the units (miles or kilometers) and the route
+| Resource | Operation | What you give it | What you get | Cost |
+| --- | --- | --- | --- | --- |
+| Geocoding | Geocode Address | An address, a place or a postal code | `latitude`, `longitude`, `coordinates`, `matched_address`, `map_url` | $0.001, found or not |
+| Geocoding | Reverse Geocode | Latitude and longitude, in decimal degrees | `address`, `type` (address, place, street or area), `distance_m`, `address_latitude`, `address_longitude`, `plus_code`, `map_url` | $0.001, found or not |
+| Distance | Calculate | From and To: each an address, or a latitude and longitude such as `40.74838,-73.98485` | `distance`, `distance_units`, `travel_time_minutes`, `straight_line`, both ends' coordinates and matched addresses | $0.001, plus $0.001 for each end given as an address |
+| Distance | Calculate Distance Matrix | Origins and Destinations: one place per line, or separated by `\|`; leave Destinations empty to measure the origins within one list | An item for each pair: `origin`, `destination`, `distance`, `distance_units`, `travel_time_minutes`, `by_road`, `straight_line_distance`, both places' coordinates and matched addresses. Or one item with the grids | $0.001 per pair by road (in a straight line, per origin), plus $0.001 per address found |
+| Distance | Calculate Route | Stops: 2 to 25, in the order to visit them, one per line or separated by `\|`; each an address or a point | `distance`, `travel_time_minutes`, `straight_line`, and `legs`: each leg's `from`, `to`, `distance`, `travel_time_minutes`, both ends' coordinates and the addresses found | $0.001 per leg, plus $0.001 for each different address |
+| Distance | Find Nearest Location | Customer: an address or a point. Locations: up to 500, such as stores or warehouses | `nearest_index`, `nearest_name`, its coordinates and address, `distance`, `travel_time_minutes`, `by_road`, `straight_line_distance`, the customer's coordinates and address | $0.003 a customer by road, $0.001 in a straight line, plus $0.001 for each different address |
+| ZIP Code | Find ZIP Codes Within Radius | Place: a US ZIP code, an address or a point. Radius: up to 100 miles (160.9 km) | `zip_codes`, nearest first, each with `zip`, `city`, `state`, `distance` and `people`; `count`, `people`, and the place's coordinates | $0.001 a place found, plus $0.001 for an address; a place not found costs nothing |
+
+In version 1 nodes, Calculate is called Calculate Distance.
+
+**Extra Columns**, an option of Geocode Address and Reverse Geocode, adds the time zone (`timezone`, `utc_offset`,
+`dst`; any country) and, in the US, the county (`county`, `county_fips`), the 2020 census tract and block group
+(`tract`, `block_group`) and the congressional district (`district`). `match_level` comes with them. A lookup with
+extra columns costs $0.002, whichever you choose.
+
+Calculate has options for the vehicle (car, truck or walking), the units (miles or kilometers) and the route
 (fastest or shortest). With no road between the two ends, the distance is a straight line, `straight_line` is
 `true`, and there is no travel time.
 
@@ -49,12 +63,30 @@ grids, a row for each origin. A pair with no road between its places has `by_roa
 `message`; it costs nothing. The call's cost is on its first pair's `cost_usd` (0 on the others), so the sum is what
 the call cost.
 
+Calculate Route follows the stops in the order given. Its options are the route (fastest or shortest), the vehicle
+(car, truck, walking or a straight line), the units, the route's shape to draw on a map (GeoJSON or an encoded
+polyline), and the output: one item for the route with its legs (the default), or an item for each leg, with the
+route's cost on the first leg.
+
+Find Nearest Location measures every location in a straight line, then compares the 3 closest by road: the quickest
+wins, or the shortest with the route option set to Shortest. Travel By can be car, walking or a straight line only.
+`reason` says why a customer asked by road was matched in a straight line: `no_road` or `unavailable`. Locations given
+as addresses are looked up on the first item only; the following items send the points found, so they cost nothing
+again. From an expression, Locations can be a list of objects such as
+`{ "name": "Brooklyn store", "address": "445 Albee Square W, Brooklyn, NY" }` or with `latitude` and `longitude`, and
+`nearest_name` then gives the name.
+
+Find ZIP Codes Within Radius lists every ZIP code whose centre lies within the radius, PO box and business ZIP codes
+included, with straight-line distances. Its options are **Only Where People Live** (leaves out ZIP codes where nobody
+lives), the units, and the output: one item for the place with its ZIP codes (the default), or an item for each ZIP
+code, with the place's cost on the first. US ZIP codes only, Puerto Rico and the territories included.
+
 Every result has `found` and `cost_usd`:
 
 - `found: false` means nothing matched, or the input was empty or not a valid point. A `message` says which. The
   workflow goes on with the next item, so one bad row doesn't stop a list.
-- Empty or invalid inputs are never sent to Geloky, so they cost nothing. An address that Calculate Distance can't
-  find costs nothing either.
+- Empty or invalid inputs are never sent to Geloky, so they cost nothing. An address that Calculate, Calculate Route
+  or Find ZIP Codes Within Radius can't find costs nothing either.
 - A wrong API key or an empty wallet stops the node with an error, because you need to fix it. Turn on the node's
   **On Error → Continue** setting if you'd rather get an `error` field on each item instead.
 
@@ -101,17 +133,18 @@ Copy this and paste it into an empty workflow, then pick your Geloky credential 
   "nodes": [
     { "parameters": {}, "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0] },
     {
-      "parameters": { "operation": "geocode", "address": "350 5th Ave, New York, NY 10118" },
-      "name": "Geocode address", "type": "n8n-nodes-geloky.geloky", "typeVersion": 1, "position": [220, 0]
+      "parameters": { "resource": "geocoding", "operation": "geocode", "address": "350 5th Ave, New York, NY 10118" },
+      "name": "Geocode address", "type": "n8n-nodes-geloky.geloky", "typeVersion": 2, "position": [220, 0]
     },
     {
       "parameters": {
+        "resource": "distance",
         "operation": "calculateDistance",
         "origin": "={{ $json.coordinates }}",
         "destination": "1 Liberty Plaza, New York, NY",
         "options": { "units": "km" }
       },
-      "name": "Calculate distance", "type": "n8n-nodes-geloky.geloky", "typeVersion": 1, "position": [440, 0]
+      "name": "Calculate distance", "type": "n8n-nodes-geloky.geloky", "typeVersion": 2, "position": [440, 0]
     }
   ],
   "connections": {
@@ -132,6 +165,8 @@ Copy this and paste it into an empty workflow, then pick your Geloky credential 
 
 ## Version history
 
+- 0.3.0: Calculate Route, Find Nearest Location and Find ZIP Codes Within Radius, and Extra Columns on Geocode Address
+  and Reverse Geocode. New nodes group the operations by resource; nodes in existing workflows keep their one list.
 - 0.2.0: Calculate Distance Matrix. The node's icon is the corrected Geloky mark. n8n has verified the node, and the
   README says how to install it from the nodes panel.
 - 0.1.3: The key check uses Geloky's REST API instead of its MCP server. It's still free, and an empty wallet still

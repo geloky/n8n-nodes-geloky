@@ -13,6 +13,14 @@
 		"address",
 		"distance",
 		"travel time",
+		"distance matrix",
+		"route",
+		"nearest location",
+		"zip code",
+		"radius",
+		"time zone",
+		"county",
+		"census tract",
 		"map"
 	],
 	"resources": {

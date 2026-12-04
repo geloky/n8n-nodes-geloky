@@ -8,7 +8,15 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
-import { calculateDistance, distanceMatrix, geocodeAddress, reverseGeocode } from './GenericFunctions';
+import {
+	calculateDistance,
+	calculateRoute,
+	distanceMatrix,
+	findNearestLocation,
+	findZipCodesWithinRadius,
+	geocodeAddress,
+	reverseGeocode,
+} from './GenericFunctions';
 
 /**
  * Programmatic rather than declarative: an empty or invalid input must not reach the API (every
@@ -20,12 +28,74 @@ import { calculateDistance, distanceMatrix, geocodeAddress, reverseGeocode } fro
  */
 const OPERATIONS: Record<
 	string,
-	(this: IExecuteFunctions, i: number) => Promise<IDataObject | IDataObject[]>
+	// state lives for one run of the node: what an operation learns on one item for the next
+	(this: IExecuteFunctions, i: number, state: IDataObject) => Promise<IDataObject | IDataObject[]>
 > = {
 	calculateDistance,
+	calculateRoute,
 	distanceMatrix,
+	findNearestLocation,
+	findZipCodesWithinRadius,
 	geocode: geocodeAddress,
 	reverseGeocode,
+};
+
+/** Units for the operations that measure */
+const UNITS_OPTION = {
+	displayName: 'Units',
+	name: 'units',
+	type: 'options' as const,
+	options: [
+		{ name: 'Kilometers', value: 'km' },
+		{ name: 'Miles', value: 'ml' },
+	],
+	default: 'ml',
+};
+
+/** The route to prefer by road */
+const ROUTE_OPTION = {
+	displayName: 'Route',
+	name: 'route',
+	type: 'options' as const,
+	options: [
+		{ name: 'Fastest', value: 'fast' },
+		{ name: 'Shortest', value: 'short' },
+	],
+	default: 'fast',
+	description: 'Whether to take the quickest route or the shortest one',
+};
+
+/** Extra columns for Geocode Address and Reverse Geocode: the API's fields= */
+const EXTRA_COLUMNS_OPTION = {
+	displayName: 'Extra Columns',
+	name: 'extraColumns',
+	type: 'multiOptions' as const,
+	options: [
+		{
+			name: 'Census Tract and Block Group',
+			value: 'census',
+			description: 'The 2020 census tract and block group. US only.',
+		},
+		{
+			name: 'Congressional District',
+			value: 'district',
+			description: 'The district of the 120th Congress, such as NY-12. US only.',
+		},
+		{
+			name: 'County',
+			value: 'county',
+			description: "The county's name and its 5-digit FIPS code. US only.",
+		},
+		{
+			name: 'Time Zone',
+			value: 'timezone',
+			description:
+				'The time zone, its UTC offset and whether it keeps daylight saving time. Any country.',
+		},
+	],
+	default: [],
+	description:
+		'Columns to add to each result, for $0.001 more a lookup whichever you choose. match_level comes with them.',
 };
 
 export class Geloky implements INodeType {
@@ -34,11 +104,12 @@ export class Geloky implements INodeType {
 		name: 'geloky',
 		icon: { light: 'file:../../icons/geloky.light.svg', dark: 'file:../../icons/geloky.dark.svg' },
 		group: ['transform'],
-		version: 1,
+		version: [1, 2],
+		defaultVersion: 2,
 		subtitle:
-			'={{ {"calculateDistance": "Calculate distance", "distanceMatrix": "Distance matrix", "geocode": "Geocode address", "reverseGeocode": "Reverse geocode"}[$parameter["operation"]] }}',
+			'={{ {"calculateDistance": "Calculate distance", "calculateRoute": "Calculate route", "distanceMatrix": "Distance matrix", "findNearestLocation": "Find nearest location", "findZipCodesWithinRadius": "ZIP codes within radius", "geocode": "Geocode address", "reverseGeocode": "Reverse geocode"}[$parameter["operation"]] }}',
 		description:
-			'Geocode addresses, reverse geocode coordinates, and measure road distances, travel times and distance matrices with Geloky',
+			'Geocode addresses, reverse geocode coordinates, measure distances and routes, and find the nearest location or the ZIP codes within a radius with Geloky',
 		defaults: {
 			name: 'Geloky',
 		},
@@ -52,11 +123,113 @@ export class Geloky implements INodeType {
 			},
 		],
 		properties: [
+			// Version 2 groups the operations by resource. Version 1, the one list of 0.1.x and 0.2.0, stays
+			// for the workflows that use it; the fields below show by operation, the same in both.
+			{
+				displayName: 'Resource',
+				name: 'resource',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [2] },
+				},
+				options: [
+					{ name: 'Distance', value: 'distance' },
+					{ name: 'Geocoding', value: 'geocoding' },
+					{ name: 'ZIP Code', value: 'zipCode' },
+				],
+				default: 'geocoding',
+			},
 			{
 				displayName: 'Operation',
 				name: 'operation',
 				type: 'options',
 				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [2], resource: ['geocoding'] },
+				},
+				options: [
+					{
+						name: 'Geocode Address',
+						value: 'geocode',
+						description: 'Get the latitude and longitude of an address, a place or a postal code',
+						action: 'Geocode an address',
+					},
+					{
+						name: 'Reverse Geocode',
+						value: 'reverseGeocode',
+						description: 'Get the nearest street address to a latitude and longitude',
+						action: 'Reverse geocode coordinates',
+					},
+				],
+				default: 'geocode',
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [2], resource: ['distance'] },
+				},
+				options: [
+					{
+						name: 'Calculate',
+						value: 'calculateDistance',
+						description: 'Get the road distance and travel time between two addresses or points',
+						action: 'Calculate the distance between two places',
+					},
+					{
+						name: 'Calculate Distance Matrix',
+						value: 'distanceMatrix',
+						description:
+							'Get the road distance and travel time from every origin to every destination, or within one list',
+						action: 'Calculate a distance matrix',
+					},
+					{
+						name: 'Calculate Route',
+						value: 'calculateRoute',
+						description:
+							'Get the road route through 2 to 25 stops in the order given: each leg and the total distance and travel time',
+						action: 'Calculate a route through several stops',
+					},
+					{
+						name: 'Find Nearest Location',
+						value: 'findNearestLocation',
+						description:
+							'Find which of your locations, such as stores or warehouses, is nearest to a customer by road',
+						action: 'Find the nearest location to a customer',
+					},
+				],
+				default: 'calculateDistance',
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [2], resource: ['zipCode'] },
+				},
+				options: [
+					{
+						name: 'Find ZIP Codes Within Radius',
+						value: 'findZipCodesWithinRadius',
+						description:
+							'Get every US ZIP code within a radius of a ZIP code, an address or a point, nearest first',
+						action: 'Find the ZIP codes within a radius',
+					},
+				],
+				default: 'findZipCodesWithinRadius',
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [1] },
+				},
 				options: [
 					{
 						name: 'Calculate Distance',
@@ -133,6 +306,19 @@ export class Geloky implements INodeType {
 						operation: ['reverseGeocode'],
 					},
 				},
+			},
+			{
+				displayName: 'Options',
+				name: 'options',
+				type: 'collection',
+				placeholder: 'Add option',
+				default: {},
+				displayOptions: {
+					show: {
+						operation: ['geocode', 'reverseGeocode'],
+					},
+				},
+				options: [EXTRA_COLUMNS_OPTION],
 			},
 
 			// Calculate Distance
@@ -269,7 +455,8 @@ export class Geloky implements INodeType {
 							{ name: 'One Item with the Grids', value: 'grids' },
 						],
 						default: 'pairs',
-						description: 'Whether to output an item for each pair, or one item with the distance, time and straight-line grids',
+						description:
+							'Whether to output an item for each pair, or one item with the distance, time and straight-line grids',
 					},
 					{
 						displayName: 'Travel By',
@@ -294,12 +481,217 @@ export class Geloky implements INodeType {
 					},
 				],
 			},
+
+			// Calculate Route
+			{
+				displayName: 'Stops',
+				name: 'stops',
+				type: 'string',
+				typeOptions: { rows: 4 },
+				required: true,
+				default: '',
+				placeholder: 'e.g. 350 5th Ave, New York, NY',
+				description:
+					'The stops in the order to visit them, 2 to 25: one per line, or separated by |. Each is an address, or a latitude and longitude separated by a comma.',
+				displayOptions: {
+					show: {
+						operation: ['calculateRoute'],
+					},
+				},
+			},
+			{
+				displayName: 'Options',
+				name: 'options',
+				type: 'collection',
+				placeholder: 'Add option',
+				default: {},
+				description:
+					'Each leg costs $0.001 from your Geloky API wallet, and each different address $0.001 more. A stop Geloky cannot find costs nothing.',
+				displayOptions: {
+					show: {
+						operation: ['calculateRoute'],
+					},
+				},
+				options: [
+					{
+						displayName: 'Output',
+						name: 'output',
+						type: 'options',
+						options: [
+							{ name: 'One Item for the Route', value: 'route' },
+							{ name: 'One Item per Leg', value: 'legs' },
+						],
+						default: 'route',
+						description: 'Whether to output one item with the legs inside, or an item for each leg',
+					},
+					ROUTE_OPTION,
+					{
+						displayName: 'Shape',
+						name: 'shape',
+						type: 'options',
+						options: [
+							{ name: 'None', value: 'none' },
+							{ name: 'GeoJSON', value: 'geojson' },
+							{ name: 'Encoded Polyline', value: 'polyline' },
+						],
+						default: 'none',
+						description: 'Whether to add the line the route follows, to draw it on a map',
+					},
+					{
+						displayName: 'Travel By',
+						name: 'vehicle',
+						type: 'options',
+						options: [
+							{ name: 'Car', value: 'auto' },
+							{ name: 'Straight Line', value: 'direct' },
+							{ name: 'Truck', value: 'truck' },
+							{ name: 'Walking', value: 'walk' },
+						],
+						default: 'auto',
+					},
+					UNITS_OPTION,
+				],
+			},
+
+			// Find Nearest Location
+			{
+				displayName: 'Customer',
+				name: 'customer',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. 120 Franklin St, Brooklyn, NY 11222',
+				description:
+					'An address, or a latitude and longitude separated by a comma. Geloky looks an address up for $0.001; if it cannot find it, the customer costs nothing.',
+				displayOptions: {
+					show: {
+						operation: ['findNearestLocation'],
+					},
+				},
+			},
+			{
+				displayName: 'Locations',
+				name: 'locations',
+				type: 'string',
+				typeOptions: { rows: 4 },
+				required: true,
+				default: '',
+				placeholder: 'e.g. 40.6831,-73.976',
+				description:
+					'Your stores, warehouses or offices, up to 500: one per line, or separated by |, each an address or a latitude and longitude. From an expression, a list of objects with a name and an address, or a name, latitude and longitude, names them. Addresses are looked up on the first item only.',
+				displayOptions: {
+					show: {
+						operation: ['findNearestLocation'],
+					},
+				},
+			},
+			{
+				displayName: 'Options',
+				name: 'options',
+				type: 'collection',
+				placeholder: 'Add option',
+				default: {},
+				description:
+					'By road, each customer costs $0.003 from your Geloky API wallet (its 3 closest locations, compared by road); in a straight line, $0.001. Each different address costs $0.001 more.',
+				displayOptions: {
+					show: {
+						operation: ['findNearestLocation'],
+					},
+				},
+				options: [
+					{
+						...ROUTE_OPTION,
+						description: 'Whether the quickest location by road wins, or the shortest',
+					},
+					{
+						displayName: 'Travel By',
+						name: 'vehicle',
+						type: 'options',
+						options: [
+							{ name: 'Car', value: 'auto' },
+							{ name: 'Straight Line', value: 'direct' },
+							{ name: 'Walking', value: 'walk' },
+						],
+						default: 'auto',
+					},
+					UNITS_OPTION,
+				],
+			},
+
+			// Find ZIP Codes Within Radius
+			{
+				displayName: 'Place',
+				name: 'place',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. 60201',
+				description:
+					'A US ZIP code, an address, or a latitude and longitude separated by a comma. Each place found costs $0.001 from your Geloky API wallet, and an address $0.001 more; a place not found costs nothing.',
+				displayOptions: {
+					show: {
+						operation: ['findZipCodesWithinRadius'],
+					},
+				},
+			},
+			{
+				displayName: 'Radius',
+				name: 'radius',
+				type: 'number',
+				typeOptions: { minValue: 0, numberPrecision: 2 },
+				required: true,
+				default: 10,
+				description: 'In the units of the options, miles by default: up to 100 miles (160.9 km)',
+				displayOptions: {
+					show: {
+						operation: ['findZipCodesWithinRadius'],
+					},
+				},
+			},
+			{
+				displayName: 'Options',
+				name: 'options',
+				type: 'collection',
+				placeholder: 'Add option',
+				default: {},
+				description:
+					'A ZIP code is listed when its centre lies within the radius. Distances are straight lines. US ZIP codes only, Puerto Rico and the territories included.',
+				displayOptions: {
+					show: {
+						operation: ['findZipCodesWithinRadius'],
+					},
+				},
+				options: [
+					{
+						displayName: 'Only Where People Live',
+						name: 'peopleOnly',
+						type: 'boolean',
+						default: false,
+						description:
+							'Whether to leave out ZIP codes where nobody lives: PO boxes, single buildings and businesses',
+					},
+					{
+						displayName: 'Output',
+						name: 'output',
+						type: 'options',
+						options: [
+							{ name: 'One Item for the Place', value: 'place' },
+							{ name: 'One Item per ZIP Code', value: 'zips' },
+						],
+						default: 'place',
+						description:
+							'Whether to output one item with the ZIP codes inside, or an item for each ZIP code',
+					},
+					UNITS_OPTION,
+				],
+			},
 		],
 	};
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
+		const state: IDataObject = {};
 
 		// One item after another: about four items a second.
 		for (let i = 0; i < items.length; i++) {
@@ -313,8 +705,8 @@ export class Geloky implements INodeType {
 						{ itemIndex: i },
 					);
 				}
-				// the distance matrix answers an item for each pair
-				const result = await run.call(this, i);
+				// the distance matrix, a route by legs and ZIP codes by ZIP code answer several items
+				const result = await run.call(this, i, state);
 				for (const json of Array.isArray(result) ? result : [result]) {
 					returnData.push({ json, pairedItem: { item: i } });
 				}

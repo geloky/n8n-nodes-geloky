@@ -119,9 +119,45 @@ async function gelokyRequest(
 	});
 }
 
-/** Address → latitude and longitude, with GET /api/geo/geocode. */
+/**
+ * The extra columns of the API's `fields` parameter, in groups, and the result keys each brings
+ * (https://geloky.com/help-api#extra-columns). Any of them costs one lookup more, $0.001, found or not.
+ */
+const EXTRA_COLUMNS: Record<string, string[]> = {
+	timezone: ['timezone', 'utc_offset', 'dst'],
+	county: ['county', 'county_fips'],
+	census: ['tract', 'block_group'],
+	district: ['district'],
+};
+
+/** The extra column groups the options ask for, in the API's order. */
+const extraGroups = (options: IDataObject): string[] => {
+	const asked = Array.isArray(options.extraColumns) ? (options.extraColumns as string[]) : [];
+	return Object.keys(EXTRA_COLUMNS).filter((group) => asked.includes(group));
+};
+
+/**
+ * The extra columns of an answer row, null each when there is no row or nothing to say (a county
+ * outside the US). match_level comes with any of them.
+ */
+const extrasOf = (groups: string[], row: IDataObject | null): IDataObject => {
+	const out: IDataObject = {};
+	for (const group of groups) {
+		for (const key of EXTRA_COLUMNS[group]) {
+			out[key] = row && !blank(row[key]) ? row[key] : null;
+		}
+	}
+	if (groups.length) {
+		out.match_level = row && !blank(row.match_level) ? row.match_level : null;
+	}
+	return out;
+};
+
+/** Address → latitude and longitude, with GET /api/geo/geocode; extra columns with fields=. */
 export async function geocodeAddress(this: IExecuteFunctions, i: number): Promise<IDataObject> {
 	const address = String(this.getNodeParameter('address', i, '') ?? '').trim();
+	const groups = extraGroups(this.getNodeParameter('options', i, {}) as IDataObject);
+	const price = round((groups.length ? 2 : 1) * PRICE_USD, 3);
 	const none = {
 		found: false,
 		address,
@@ -130,6 +166,7 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 		coordinates: null,
 		matched_address: null,
 		map_url: null,
+		...extrasOf(groups, null),
 	};
 	if (!address) {
 		return {
@@ -139,12 +176,16 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 		};
 	}
 
-	const answer = await gelokyRequest.call(this, '/api/geo/geocode', { address }, i);
+	const qs: IDataObject = { address };
+	if (groups.length) {
+		qs.fields = groups.join(',');
+	}
+	const answer = await gelokyRequest.call(this, '/api/geo/geocode', qs, i);
 	const row = firstRow(answer.data);
 	if (!row || blank(row.latitude)) {
 		return {
 			...none,
-			cost_usd: PRICE_USD,
+			cost_usd: price,
 			message:
 				answer.notFound ??
 				'Geloky found no location for this address. Add the city and country, or check the spelling.',
@@ -161,7 +202,8 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 		coordinates: `${latitude},${longitude}`,
 		matched_address: String(row.address ?? ''),
 		map_url: mapUrl(latitude, longitude),
-		cost_usd: PRICE_USD,
+		...extrasOf(groups, row),
+		cost_usd: price,
 	};
 }
 
@@ -173,6 +215,8 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 export async function reverseGeocode(this: IExecuteFunctions, i: number): Promise<IDataObject> {
 	const rawLatitude = this.getNodeParameter('latitude', i, '');
 	const rawLongitude = this.getNodeParameter('longitude', i, '');
+	const groups = extraGroups(this.getNodeParameter('options', i, {}) as IDataObject);
+	const price = round((groups.length ? 2 : 1) * PRICE_USD, 3);
 	const none = {
 		found: false,
 		address: null,
@@ -182,6 +226,7 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 		address_longitude: null,
 		plus_code: null,
 		map_url: null,
+		...extrasOf(groups, null),
 	};
 	if (blank(rawLatitude) || blank(rawLongitude)) {
 		return {
@@ -206,19 +251,19 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 		};
 	}
 
-	const answer = await gelokyRequest.call(
-		this,
-		'/api/geo/reverse-geocode',
-		{ latlng: `${latitude},${longitude}` },
-		i,
-	);
+	const qs: IDataObject = { latlng: `${latitude},${longitude}` };
+	if (groups.length) {
+		qs.fields = groups.join(',');
+	}
+	const answer = await gelokyRequest.call(this, '/api/geo/reverse-geocode', qs, i);
 	const row = firstRow(answer.data);
 	if (!row || blank(row.address)) {
 		return {
 			...none,
 			latitude,
 			longitude,
-			cost_usd: PRICE_USD,
+			...extrasOf(groups, row),
+			cost_usd: price,
 			message: answer.notFound ?? 'Geloky found no address near this point.',
 		};
 	}
@@ -235,7 +280,8 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 		address_longitude: hasPoint ? round(Number(row.longitude), 6) : longitude,
 		plus_code: row.plus_code ?? null,
 		map_url: mapUrl(latitude, longitude),
-		cost_usd: PRICE_USD,
+		...extrasOf(groups, row),
+		cost_usd: price,
 	};
 }
 
@@ -332,7 +378,9 @@ const placesOf = (value: unknown): string[] =>
 		.filter((text) => text !== '');
 
 const numberOrNull = (value: unknown): number | null =>
-	value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+	value === null || value === undefined || value === '' || !Number.isFinite(Number(value))
+		? null
+		: Number(value);
 
 /**
  * The distance matrix, with POST /api/geo/distance-matrix: the road distance and travel time from
@@ -349,7 +397,9 @@ export async function distanceMatrix(this: IExecuteFunctions, i: number): Promis
 		units?: string;
 		output?: string;
 	};
-	const vehicle = ['auto', 'walk', 'direct'].includes(options.vehicle ?? '') ? options.vehicle : 'auto';
+	const vehicle = ['auto', 'walk', 'direct'].includes(options.vehicle ?? '')
+		? options.vehicle
+		: 'auto';
 	const units = options.units === 'km' ? 'km' : 'ml';
 	const unitsLabel = units === 'km' ? 'km' : 'mi';
 	const oneList = destinations.length === 0;
@@ -428,7 +478,8 @@ export async function distanceMatrix(this: IExecuteFunctions, i: number): Promis
 				cost_usd: 0,
 			};
 			if (!found) {
-				pair.message = o.found !== true ? 'The origin was not found.' : 'The destination was not found.';
+				pair.message =
+					o.found !== true ? 'The origin was not found.' : 'The destination was not found.';
 			} else if (road && length === null) {
 				pair.message = busy.has(`${a}:${b}`)
 					? 'Routing was busy: only the straight line was measured, at no charge. Run it again for the road distance.'
@@ -443,4 +494,435 @@ export async function distanceMatrix(this: IExecuteFunctions, i: number): Promis
 		pairs[0].cost_usd = cost;
 	}
 	return pairs;
+}
+
+/** Stops a route call takes, as the API's Distance::ROUTE_MAX_POINTS */
+const ROUTE_MAX_STOPS = 25;
+
+/**
+ * A route through 2 to 25 stops in the order given, with GET /api/geo/route: each stop a point or
+ * an address, looked up first. $0.001 per leg and per different address; a stop not found is
+ * answered with nothing charged. One item for the route with its legs, or one item per leg.
+ */
+export async function calculateRoute(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
+	const stops = placesOf(this.getNodeParameter('stops', i, ''));
+	const options = this.getNodeParameter('options', i, {}) as {
+		output?: string;
+		route?: string;
+		shape?: string;
+		units?: string;
+		vehicle?: string;
+	};
+	const priority = options.route === 'short' ? 'short' : 'fast';
+	const vehicle = ['auto', 'truck', 'walk', 'direct'].includes(options.vehicle ?? '')
+		? options.vehicle
+		: 'auto';
+	const units = options.units === 'km' ? 'km' : 'ml';
+	const unitsLabel = units === 'km' ? 'km' : 'mi';
+	const geometry = ['geojson', 'polyline'].includes(options.shape ?? '') ? options.shape : 'none';
+	const none = {
+		found: false,
+		stops,
+		distance: null,
+		distance_units: unitsLabel,
+		travel_time_minutes: null,
+		straight_line: null,
+		legs: [],
+		cost_usd: 0,
+	};
+	if (stops.length < 2) {
+		return [
+			{
+				...none,
+				message: stops.length
+					? 'A route needs at least two stops, so nothing was measured or charged.'
+					: 'The Stops value is empty, so nothing was measured or charged.',
+			},
+		];
+	}
+	if (stops.length > ROUTE_MAX_STOPS) {
+		return [
+			{
+				...none,
+				message: `A route takes up to ${ROUTE_MAX_STOPS} stops; this one has ${stops.length}. Nothing was measured or charged.`,
+			},
+		];
+	}
+
+	// a JSON array, so an address may hold a "|"
+	const answer = await gelokyRequest.call(
+		this,
+		'/api/geo/route',
+		{ points: JSON.stringify(stops), priority, vehicle, units, geometry },
+		i,
+	);
+	if (answer.notFound !== undefined) {
+		return [{ ...none, message: answer.notFound }];
+	}
+	const data = (answer.data ?? {}) as IDataObject;
+	const rawLegs = (Array.isArray(data.legs) ? data.legs : []) as IDataObject[];
+	if (rawLegs.length !== stops.length - 1) {
+		return [
+			{ ...none, message: 'Geloky could not measure this route. Check the stops and try again.' },
+		];
+	}
+
+	// A stop given as an address comes back with the address found: origin_address on the leg it
+	// starts, destination_address on the last. The API charges each different address once.
+	const addresses = new Set<string>();
+	stops.forEach((stop, k) => {
+		const leg = rawLegs[Math.min(k, rawLegs.length - 1)];
+		if (k < rawLegs.length ? 'origin_address' in leg : 'destination_address' in leg) {
+			addresses.add(stop);
+		}
+	});
+	const cost = round((rawLegs.length + addresses.size) * PRICE_USD, 3);
+	const minutes = (value: unknown): number | null =>
+		value !== '-' && !blank(value) && Number.isFinite(Number(value))
+			? round(Number(value), 1)
+			: null;
+	const legs: IDataObject[] = rawLegs.map((leg, k) => {
+		const from = pointOf(leg.origin);
+		const to = pointOf(leg.destination);
+		return {
+			leg: k + 1,
+			from: stops[k],
+			to: stops[k + 1],
+			distance: round(Number(leg.length), 3),
+			travel_time_minutes: minutes(leg.time),
+			from_latitude: from.latitude,
+			from_longitude: from.longitude,
+			from_address: leg.origin_address ?? null,
+			to_latitude: to.latitude,
+			to_longitude: to.longitude,
+			to_address: leg.destination_address ?? null,
+		};
+	});
+	const total = (data.total ?? {}) as IDataObject;
+	const time = minutes(total.time);
+	const straight = data.source === 'direct' || time === null;
+
+	if (options.output === 'legs') {
+		// the call's cost on the first leg, 0 on the others: their sum is what the route cost
+		return legs.map((leg, k) => ({
+			found: true,
+			...leg,
+			distance_units: unitsLabel,
+			straight_line: straight,
+			cost_usd: k === 0 ? cost : 0,
+		}));
+	}
+	return [
+		{
+			found: true,
+			stops,
+			distance: round(Number(total.length), 3),
+			distance_units: unitsLabel,
+			travel_time_minutes: straight ? null : time,
+			straight_line: straight,
+			legs,
+			...(geometry !== 'none' ? { shape: data.geometry ?? null } : {}),
+			cost_usd: cost,
+		},
+	];
+}
+
+/**
+ * Locations as the nearest-location call takes them: from text, one per line or separated by "|";
+ * from an expression, a list of text or of objects with a name and an address, or a name, latitude
+ * and longitude (a JSON array as text works too).
+ */
+const locationsOf = (value: unknown): unknown[] => {
+	let list: unknown = value;
+	if (typeof value === 'string' && value.trim().startsWith('[')) {
+		try {
+			list = JSON.parse(value);
+		} catch {
+			list = value;
+		}
+	}
+	if (!Array.isArray(list)) {
+		return placesOf(list);
+	}
+	return list
+		.map((item) =>
+			item !== null && typeof item === 'object' && !Array.isArray(item)
+				? (item as IDataObject)
+				: String(item ?? '').trim(),
+		)
+		.filter((item) => item !== '');
+};
+
+/** What the API names a location: its name, else the text sent (Nearest::apiEntry). */
+const locationName = (location: unknown): string => {
+	if (location !== null && typeof location === 'object') {
+		const o = location as IDataObject;
+		if (!blank(o.name)) {
+			return String(o.name).trim();
+		}
+		return blank(o.address) ? `${o.latitude},${o.longitude}` : String(o.address).trim();
+	}
+	return String(location ?? '').trim();
+};
+
+type NearestMemo = { locations: unknown[]; addresses: Record<number, string> };
+
+/**
+ * The nearest of a list of locations, such as stores or warehouses, for each item's customer,
+ * with POST /api/geo/nearest-location: every location in a straight line, then the 3 closest by
+ * road. $0.003 a customer by road, $0.001 in a straight line, and $0.001 per different address.
+ *
+ * Locations sent as addresses are looked up, and charged, on every call, so the first call's
+ * points for them (location_addresses) go in their place on the following items of the run.
+ */
+export async function findNearestLocation(
+	this: IExecuteFunctions,
+	i: number,
+	state: IDataObject,
+): Promise<IDataObject> {
+	const customer = String(this.getNodeParameter('customer', i, '') ?? '').trim();
+	const sent = locationsOf(this.getNodeParameter('locations', i, ''));
+	const options = this.getNodeParameter('options', i, {}) as {
+		route?: string;
+		units?: string;
+		vehicle?: string;
+	};
+	const vehicle = ['auto', 'walk', 'direct'].includes(options.vehicle ?? '')
+		? options.vehicle
+		: 'auto';
+	const priority = options.route === 'short' ? 'short' : 'fast';
+	const units = options.units === 'km' ? 'km' : 'ml';
+	const none = {
+		found: false,
+		customer,
+		latitude: null,
+		longitude: null,
+		customer_address: null,
+		nearest_index: null,
+		nearest_name: null,
+		nearest_latitude: null,
+		nearest_longitude: null,
+		nearest_address: null,
+		distance: null,
+		distance_units: units === 'km' ? 'km' : 'mi',
+		travel_time_minutes: null,
+		by_road: null,
+		straight_line_distance: null,
+		reason: null,
+		cost_usd: 0,
+	};
+	if (!customer) {
+		return { ...none, message: 'The customer is empty, so nothing was looked up or charged.' };
+	}
+	if (sent.length === 0) {
+		return {
+			...none,
+			message: 'The Locations value is empty, so nothing was looked up or charged.',
+		};
+	}
+
+	const memos = (state.nearest ?? (state.nearest = {})) as IDataObject;
+	const memoKey = JSON.stringify(sent);
+	const memo = memos[memoKey] as NearestMemo | undefined;
+	const answer = await gelokyRequest.call(this, '/api/geo/nearest-location', {}, i, {
+		customers: [customer],
+		locations: memo ? memo.locations : sent,
+		vehicle,
+		priority,
+		units,
+	});
+	if (answer.notFound !== undefined) {
+		return { ...none, message: answer.notFound };
+	}
+	const data = (answer.data ?? {}) as IDataObject;
+	const cost = round(Number(data.cost_usd ?? 0), 3);
+
+	let addresses = memo ? memo.addresses : {};
+	if (!memo) {
+		const locations = [...sent];
+		addresses = {};
+		for (const place of (Array.isArray(data.location_addresses)
+			? data.location_addresses
+			: []) as IDataObject[]) {
+			const index = Number(place.index);
+			if (
+				place.found === true &&
+				Number.isInteger(index) &&
+				index >= 0 &&
+				index < locations.length
+			) {
+				locations[index] = {
+					name: locationName(sent[index]),
+					latitude: Number(place.latitude),
+					longitude: Number(place.longitude),
+				};
+				addresses[index] = String(place.address ?? '');
+			}
+		}
+		memos[memoKey] = { locations, addresses } as unknown as IDataObject;
+	}
+
+	const result = ((Array.isArray(data.results) ? data.results : []) as IDataObject[])[0];
+	const nearest = (result?.nearest ?? null) as IDataObject | null;
+	if (!result || result.found !== true || !nearest) {
+		return {
+			...none,
+			cost_usd: cost,
+			message:
+				'Geloky found no location for this customer. Add the city and country, or check the spelling.',
+		};
+	}
+	const index = Number(nearest.index);
+	const byRoad = result.by_road === true;
+	return {
+		found: true,
+		customer,
+		latitude: numberOrNull(result.latitude),
+		longitude: numberOrNull(result.longitude),
+		customer_address: result.address ?? null,
+		nearest_index: index,
+		nearest_name: nearest.name ?? null,
+		nearest_latitude: numberOrNull(nearest.latitude),
+		nearest_longitude: numberOrNull(nearest.longitude),
+		nearest_address: nearest.address ?? addresses[index] ?? null,
+		distance: byRoad ? numberOrNull(result.road_distance) : numberOrNull(result.straight_line),
+		distance_units: none.distance_units,
+		travel_time_minutes: byRoad ? numberOrNull(result.travel_time) : null,
+		by_road: byRoad,
+		straight_line_distance: numberOrNull(result.straight_line),
+		reason: result.reason ?? null,
+		cost_usd: cost,
+	};
+}
+
+/** The largest radius, as the API's ZipRadius::MAX_MILES */
+const ZIP_MAX_MILES = 100;
+
+/**
+ * Every US ZIP code within a radius of a ZIP code, an address or a point, nearest first, with
+ * GET /api/geo/zip-radius. $0.001 a place found and $0.001 an address; places not found cost
+ * nothing. One item for the place with its ZIP codes, or one item per ZIP code.
+ */
+export async function findZipCodesWithinRadius(
+	this: IExecuteFunctions,
+	i: number,
+): Promise<IDataObject[]> {
+	const place = String(this.getNodeParameter('place', i, '') ?? '').trim();
+	const radius = Number(this.getNodeParameter('radius', i, 10));
+	const options = this.getNodeParameter('options', i, {}) as {
+		output?: string;
+		peopleOnly?: boolean;
+		units?: string;
+	};
+	const units = options.units === 'km' ? 'km' : 'ml';
+	const unitsLabel = units === 'km' ? 'km' : 'mi';
+	const most = units === 'km' ? ZIP_MAX_MILES * 1.609344 : ZIP_MAX_MILES;
+	const none = {
+		found: false,
+		place,
+		zip: null,
+		city: null,
+		state: null,
+		address: null,
+		latitude: null,
+		longitude: null,
+		radius: Number.isFinite(radius) ? radius : null,
+		distance_units: unitsLabel,
+		count: 0,
+		people: null,
+		zip_codes: [],
+		cost_usd: 0,
+	};
+	if (!place) {
+		return [{ ...none, message: 'The place is empty, so nothing was looked up or charged.' }];
+	}
+	if (!Number.isFinite(radius) || radius <= 0 || radius > most + 1e-9) {
+		return [
+			{
+				...none,
+				message: `The radius must be more than 0 and up to ${ZIP_MAX_MILES} miles (160.9 km). Nothing was looked up or charged.`,
+			},
+		];
+	}
+
+	const qs: IDataObject = { place, radius, units };
+	if (options.peopleOnly === true) {
+		qs.people_only = 'true';
+	}
+	const answer = await gelokyRequest.call(this, '/api/geo/zip-radius', qs, i);
+	if (answer.notFound !== undefined) {
+		return [{ ...none, message: answer.notFound }];
+	}
+	const data = (answer.data ?? {}) as IDataObject;
+	const cost = round(Number(data.cost_usd ?? 0), 3);
+	const result = ((Array.isArray(data.results) ? data.results : []) as IDataObject[])[0];
+	if (!result || result.found !== true) {
+		return [
+			{
+				...none,
+				cost_usd: cost,
+				message:
+					result?.reason === 'unknown_zip'
+						? 'This ZIP code is not in use, so nothing was charged.'
+						: 'Geloky found no place for this address, so nothing was charged. Add the city and state, or check the spelling.',
+			},
+		];
+	}
+
+	const zips = (Array.isArray(result.zip_codes) ? result.zip_codes : []) as IDataObject[];
+	const latitude = numberOrNull(result.latitude);
+	const longitude = numberOrNull(result.longitude);
+	if (options.output === 'zips') {
+		if (zips.length === 0) {
+			return [
+				{
+					found: true,
+					place,
+					zip: null,
+					city: null,
+					state: null,
+					distance: null,
+					distance_units: unitsLabel,
+					people: null,
+					place_latitude: latitude,
+					place_longitude: longitude,
+					cost_usd: cost,
+					message: 'No ZIP code has its centre within this radius.',
+				},
+			];
+		}
+		// the call's cost on the first ZIP code, 0 on the others: their sum is what the place cost
+		return zips.map((z, k) => ({
+			found: true,
+			place,
+			zip: z.zip ?? null,
+			city: z.city ?? null,
+			state: z.state ?? null,
+			distance: numberOrNull(z.distance),
+			distance_units: unitsLabel,
+			people: numberOrNull(z.people),
+			place_latitude: latitude,
+			place_longitude: longitude,
+			cost_usd: k === 0 ? cost : 0,
+		}));
+	}
+	return [
+		{
+			found: true,
+			place,
+			zip: result.zip ?? null,
+			city: result.city ?? null,
+			state: result.state ?? null,
+			address: result.address ?? null,
+			latitude,
+			longitude,
+			radius: numberOrNull(result.radius) ?? radius,
+			distance_units: unitsLabel,
+			count: numberOrNull(result.count) ?? zips.length,
+			people: numberOrNull(result.people),
+			zip_codes: zips,
+			data_release: data.release ?? null,
+			cost_usd: cost,
+		},
+	];
 }
