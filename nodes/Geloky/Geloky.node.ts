@@ -11,10 +11,14 @@ import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workf
 import {
 	calculateDistance,
 	calculateRoute,
+	cleanAddress,
 	distanceMatrix,
 	findNearestLocation,
 	findZipCodesWithinRadius,
 	geocodeAddress,
+	lookUpCity,
+	lookUpCounty,
+	lookUpZipCode,
 	reverseGeocode,
 } from './GenericFunctions';
 
@@ -33,10 +37,14 @@ const OPERATIONS: Record<
 > = {
 	calculateDistance,
 	calculateRoute,
+	cleanAddress,
 	distanceMatrix,
 	findNearestLocation,
 	findZipCodesWithinRadius,
 	geocode: geocodeAddress,
+	lookUpCity,
+	lookUpCounty,
+	lookUpZipCode,
 	reverseGeocode,
 };
 
@@ -107,9 +115,9 @@ export class Geloky implements INodeType {
 		version: [1, 2],
 		defaultVersion: 2,
 		subtitle:
-			'={{ {"calculateDistance": "Calculate distance", "calculateRoute": "Calculate route", "distanceMatrix": "Distance matrix", "findNearestLocation": "Find nearest location", "findZipCodesWithinRadius": "ZIP codes within radius", "geocode": "Geocode address", "reverseGeocode": "Reverse geocode"}[$parameter["operation"]] }}',
+			'={{ {"calculateDistance": "Calculate distance", "calculateRoute": "Calculate route", "cleanAddress": "Clean address", "distanceMatrix": "Distance matrix", "findNearestLocation": "Find nearest location", "findZipCodesWithinRadius": "ZIP codes within radius", "geocode": "Geocode address", "lookUpCity": "Look up city", "lookUpCounty": "Look up county", "lookUpZipCode": "Look up ZIP code", "reverseGeocode": "Reverse geocode"}[$parameter["operation"]] }}',
 		description:
-			'Geocode addresses, reverse geocode coordinates, measure distances and routes, and find the nearest location or the ZIP codes within a radius with Geloky',
+			'Geocode and clean addresses, reverse geocode coordinates, measure distances and routes, find the nearest location or the ZIP codes within a radius, and look up US ZIP codes, counties and cities with Geloky',
 		defaults: {
 			name: 'Geloky',
 		},
@@ -134,6 +142,8 @@ export class Geloky implements INodeType {
 					show: { '@version': [2] },
 				},
 				options: [
+					{ name: 'City', value: 'city' },
+					{ name: 'County', value: 'county' },
 					{ name: 'Distance', value: 'distance' },
 					{ name: 'Geocoding', value: 'geocoding' },
 					{ name: 'ZIP Code', value: 'zipCode' },
@@ -146,9 +156,54 @@ export class Geloky implements INodeType {
 				type: 'options',
 				noDataExpression: true,
 				displayOptions: {
+					show: { '@version': [2], resource: ['city'] },
+				},
+				options: [
+					{
+						name: 'Look Up City',
+						value: 'lookUpCity',
+						description:
+							"Get a US city's, town's or place's type, county, centre point, population, time zone and ZIP codes",
+						action: 'Look up a city',
+					},
+				],
+				default: 'lookUpCity',
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { '@version': [2], resource: ['county'] },
+				},
+				options: [
+					{
+						name: 'Look Up County',
+						value: 'lookUpCounty',
+						description:
+							"Get a US county's FIPS code, names, state, centre point, population and time zone",
+						action: 'Look up a county',
+					},
+				],
+				default: 'lookUpCounty',
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
 					show: { '@version': [2], resource: ['geocoding'] },
 				},
 				options: [
+					{
+						name: 'Clean Address',
+						value: 'cleanAddress',
+						description:
+							'Get an address in one spelling, split into street, unit, city, state, ZIP code and country, with a status, notes and its repeats',
+						action: 'Clean an address',
+					},
 					{
 						name: 'Geocode Address',
 						value: 'geocode',
@@ -219,6 +274,13 @@ export class Geloky implements INodeType {
 							'Get every US ZIP code within a radius of a ZIP code, an address or a point, nearest first',
 						action: 'Find the ZIP codes within a radius',
 					},
+					{
+						name: 'Look Up ZIP Code',
+						value: 'lookUpZipCode',
+						description:
+							"Get a US ZIP code's centre point, city, state, county, population and time zone",
+						action: 'Look up a ZIP code',
+					},
 				],
 				default: 'findZipCodesWithinRadius',
 			},
@@ -273,6 +335,23 @@ export class Geloky implements INodeType {
 				displayOptions: {
 					show: {
 						operation: ['geocode'],
+					},
+				},
+			},
+
+			// Clean Address
+			{
+				displayName: 'Address',
+				name: 'address',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. 233 s wacker dr chicago il 60607',
+				description:
+					'The address as it was typed, in any country. Each address costs $0.002 from your Geloky API wallet, found or not; an empty one or a placeholder such as n/a costs nothing. Cleaning from map data, not USPS CASS certification.',
+				displayOptions: {
+					show: {
+						operation: ['cleanAddress'],
 					},
 				},
 			},
@@ -616,6 +695,53 @@ export class Geloky implements INodeType {
 					},
 					UNITS_OPTION,
 				],
+			},
+
+			// Look Up ZIP Code, Look Up County, Look Up City (growth plan #25)
+			{
+				displayName: 'ZIP Code',
+				name: 'zipCode',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. 60601',
+				description:
+					'A US ZIP code: 5 digits, ZIP+4, or one that lost its leading zero in a spreadsheet (2138 for 02138). Each ZIP code found costs $0.001 from your Geloky API wallet; one not found costs nothing.',
+				displayOptions: {
+					show: {
+						operation: ['lookUpZipCode'],
+					},
+				},
+			},
+			{
+				displayName: 'County',
+				name: 'county',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. Cook County, IL',
+				description:
+					"A US county's 5-digit FIPS code, such as 17031, or its name and state, such as Cook County, IL. Each county found costs $0.001 from your Geloky API wallet; one not found costs nothing, and a name several states share, given without its state, comes back with its candidates.",
+				displayOptions: {
+					show: {
+						operation: ['lookUpCounty'],
+					},
+				},
+			},
+			{
+				displayName: 'City',
+				name: 'city',
+				type: 'string',
+				required: true,
+				default: '',
+				placeholder: 'e.g. Chicago, IL',
+				description:
+					"A US city's, town's or place's name and state, such as Chicago, IL (with its county when the state has several of that name), its Census place code, such as 1714000, or its USGS ID, such as gnis:428803. Each place found costs $0.001 from your Geloky API wallet; one not found costs nothing.",
+				displayOptions: {
+					show: {
+						operation: ['lookUpCity'],
+					},
+				},
 			},
 
 			// Find ZIP Codes Within Radius

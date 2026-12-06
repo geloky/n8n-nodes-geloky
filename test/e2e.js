@@ -482,6 +482,102 @@ const CASES = [
 		},
 	},
 	{
+		wf: workflow(
+			'clean address',
+			[
+				{ address: '233 s wacker dr chicago il 60607' },
+				{ address: 'n/a' },
+				{ address: '233 South Wacker Drive, Chicago' },
+				{ address: '   ' },
+				{ address: 'Qwxzv Plmkt Rrrtyy Zzqx' },
+			],
+			{ resource: 'geocoding', operation: 'cleanAddress', address: '={{ $json.address }}' },
+		),
+		cost: 0.006,
+		check: (out) => {
+			assert.equal(out.length, 5);
+			assert.deepEqual(
+				[out[0].found, out[0].clean_address, out[0].street, out[0].unit, out[0].city, out[0].state, out[0].zip, out[0].zip4, out[0].country, out[0].country_code],
+				[true, '233 S Wacker Dr, Chicago, IL 60606', '233 S Wacker Dr', null, 'Chicago', 'IL', '60606', '60606-7147', 'United States', 'US'],
+			);
+			assert.deepEqual([out[0].status, out[0].notes, out[0].duplicate_of, out[0].cost_usd], ['OK', 'ZIP code was 60607', null, 0.002]);
+			assert.ok(Math.abs(out[0].latitude - 41.8787) < 0.01 && Math.abs(out[0].longitude + 87.6359) < 0.01);
+			assert.deepEqual([out[1].found, out[1].status, out[1].notes, out[1].duplicate_of, out[1].cost_usd], [false, 'Not found', 'No address', null, 0]);
+			assert.deepEqual([out[2].notes, out[2].duplicate_of, out[2].cost_usd], ['State added; ZIP code added', '233 s wacker dr chicago il 60607', 0.002]);
+			assert.equal(out[3].cost_usd, 0);
+			assert.match(out[3].message, /empty/);
+			assert.deepEqual([out[4].found, out[4].status, out[4].latitude, out[4].cost_usd], [false, 'Not found', null, 0.002]);
+		},
+	},
+	{
+		wf: workflow(
+			'look up ZIP code',
+			[{ zip: '60601' }, { zip: '2138' }, { zip: '   ' }, { zip: '00000' }, { zip: 'abc' }, { zip: '09001' }],
+			{ resource: 'zipCode', operation: 'lookUpZipCode', zipCode: '={{ $json.zip }}' },
+		),
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 6);
+			assert.deepEqual(
+				[out[0].found, out[0].zip, out[0].city, out[0].state_id, out[0].county_fips, out[0].county_name, out[0].timezone, out[0].zip_area, out[0].military, out[0].cost_usd],
+				[true, '60601', 'Chicago', 'IL', '17031', 'Cook', 'America/Chicago', true, false, 0.001],
+			);
+			assert.ok(Math.abs(out[0].lat - 41.885) < 0.01 && Math.abs(out[0].lng + 87.6215) < 0.01);
+			assert.equal(out[0].data_release, '2026-12-04');
+			assert.deepEqual([out[1].input, out[1].zip, out[1].city], ['2138', '02138', 'Cambridge']);
+			assert.equal(out[2].cost_usd, 0);
+			assert.match(out[2].message, /empty/);
+			assert.deepEqual([out[3].found, out[3].reason, out[3].cost_usd, out[3].city], [false, 'unknown_zip', 0, null]);
+			assert.match(out[3].message, /not in use/);
+			assert.deepEqual([out[4].found, out[4].reason], [false, 'not_a_zip']);
+			assert.deepEqual([out[5].found, out[5].city, out[5].state_id, out[5].lat, out[5].military], [true, 'APO', 'AE', null, true]);
+		},
+	},
+	{
+		wf: workflow(
+			'look up county',
+			[{ county: 'Cook County, IL' }, { county: '6037' }, { county: 'Washington County' }, { county: 'Foo County, IL' }],
+			{ resource: 'county', operation: 'lookUpCounty', county: '={{ $json.county }}' },
+		),
+		cost: 0.002,
+		check: (out) => {
+			assert.equal(out.length, 4);
+			assert.deepEqual(
+				[out[0].found, out[0].county_fips, out[0].county_name, out[0].county_full, out[0].state_id, out[0].timezone, out[0].cost_usd],
+				[true, '17031', 'Cook', 'Cook County', 'IL', 'America/Chicago', 0.001],
+			);
+			assert.ok(out[0].population > 5000000);
+			assert.deepEqual([out[1].county_fips, out[1].county_full], ['06037', 'Los Angeles County']);
+			assert.deepEqual([out[2].found, out[2].reason, out[2].candidates.length, out[2].cost_usd], [false, 'ambiguous', 30, 0]);
+			assert.equal(out[2].message, '30 counties have this name: add the state. Nothing was charged.');
+			assert.deepEqual([out[3].found, out[3].reason], [false, 'unknown_county']);
+		},
+	},
+	{
+		wf: workflow(
+			'look up city',
+			[{ city: 'Chicago, IL' }, { city: 'Springfield' }, { city: 'gnis:428803' }, { city: 'Nowhere, IL' }],
+			{ resource: 'city', operation: 'lookUpCity', city: '={{ $json.city }}' },
+		),
+		cost: 0.002,
+		check: (out) => {
+			assert.equal(out.length, 4);
+			assert.deepEqual(
+				[out[0].found, out[0].city, out[0].type, out[0].state_id, out[0].county_name, out[0].place_fips, out[0].cost_usd],
+				[true, 'Chicago', 'city', 'IL', 'Cook', '1714000', 0.001],
+			);
+			assert.ok(Array.isArray(out[0].zip_codes) && out[0].zip_codes.length === out[0].zip_count && out[0].zip_codes.includes('60601'));
+			assert.deepEqual([out[1].found, out[1].reason, out[1].candidates.length], [false, 'ambiguous', 22]);
+			assert.match(out[1].message, /^22 places have this name: add the state/);
+			assert.equal(out[2].city, 'Chicago');
+			assert.deepEqual([out[3].found, out[3].reason, out[3].cost_usd], [false, 'unknown_city', 0]);
+		},
+	},
+	{
+		wf: workflow('look up ZIP code, empty wallet', [{ zip: '60601' }], { resource: 'zipCode', operation: 'lookUpZipCode', zipCode: '={{ $json.zip }}' }, 'empty'),
+		error: /wallet is empty/,
+	},
+	{
 		wf: workflow('wrong key', [{ address: 'Paris' }], { operation: 'geocode', address: '={{ $json.address }}' }, 'wrong'),
 		error: /does not accept this API key/,
 	},

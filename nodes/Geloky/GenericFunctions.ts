@@ -207,6 +207,73 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 	};
 }
 
+/** What Clean Address adds to an item, in the order of the address cleaning tool's file. */
+const CLEAN_FIELDS = ['clean_address', 'street', 'unit', 'city', 'state', 'zip', 'zip4', 'country', 'country_code'];
+
+/** Notes of an address not found at a building: its repeats are the same text, as the server compares them. */
+const NOT_A_BUILDING = ['PO box', 'A place name, not an address', 'House number not found', 'Street not found'];
+
+const normalized = (value: unknown): string =>
+	String(value ?? '')
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}]+/gu, ' ')
+		.trim();
+
+/**
+ * Address → the address cleaned, with GET /api/geo/geocode?clean=1 (growth plan #18, B1): one spelling,
+ * its parts, its point, a status and notes; $0.002, and nothing for an empty address or a placeholder
+ * such as "n/a". The API compares repeats within one call only, and the node sends one item a call, so
+ * duplicate_of is worked out here over the run's items: an address found at a building repeats another
+ * with the same street, unit, ZIP code and country (the server's rule); any other, the same text.
+ */
+export async function cleanAddress(this: IExecuteFunctions, i: number, state: IDataObject): Promise<IDataObject> {
+	const address = String(this.getNodeParameter('address', i, '') ?? '').trim();
+	const seen = (state.cleanSeen ?? (state.cleanSeen = {})) as Record<string, string>;
+	const out: IDataObject = { found: false, address };
+	for (const key of CLEAN_FIELDS) {
+		out[key] = null;
+	}
+	Object.assign(out, { latitude: null, longitude: null, status: 'Not found', notes: 'No address', duplicate_of: null });
+	if (!address) {
+		return { ...out, cost_usd: 0, message: 'The address is empty, so nothing was looked up or charged.' };
+	}
+
+	const answer = await gelokyRequest.call(this, '/api/geo/geocode', { address, clean: 1 }, i);
+	const row = firstRow(answer.data);
+	if (!row) {
+		return { ...out, notes: null, cost_usd: round(2 * PRICE_USD, 3), message: answer.notFound ?? 'Geloky could not clean this address.' };
+	}
+	for (const key of CLEAN_FIELDS) {
+		out[key] = blank(row[key]) ? null : String(row[key]);
+	}
+	const status = String(row.status ?? '');
+	const notes = String(row.notes ?? '');
+	const placeholder = status === 'Not found' && notes === 'No address';
+	out.status = status || null;
+	out.notes = notes || null;
+	if (!blank(row.latitude) && !blank(row.longitude)) {
+		out.found = true;
+		out.latitude = round(Number(row.latitude), 6);
+		out.longitude = round(Number(row.longitude), 6);
+	}
+	if (!placeholder) {
+		const building =
+			out.found === true &&
+			out.street !== null &&
+			(status === 'OK' || status === 'Check') &&
+			!NOT_A_BUILDING.some((words) => notes.includes(words));
+		const key = building
+			? `a:${[out.street, out.unit, out.zip].map(normalized).join('|')}|${out.country_code ?? ''}`
+			: `t:${normalized(address)}`;
+		if (seen[key] === undefined) {
+			seen[key] = address;
+		} else {
+			out.duplicate_of = seen[key];
+		}
+	}
+	return { ...out, cost_usd: placeholder ? 0 : round(2 * PRICE_USD, 3) };
+}
+
 /**
  * Latitude and longitude → the nearest readable address, with GET /api/geo/reverse-geocode.
  * As in the API docs, type says how exact the address is (address, place, street or area) and
@@ -925,4 +992,102 @@ export async function findZipCodesWithinRadius(
 			cost_usd: cost,
 		},
 	];
+}
+
+/**
+ * The US data lookups (growth plan #25): what each asks the API for, the fields of an item found, as the API names
+ * them, and why an item was not found, in words.
+ */
+const LOOKUPS: Record<
+	'zip' | 'county' | 'city',
+	{ path: string; param: string; one: string; fields: string[] }
+> = {
+	zip: {
+		path: '/api/geo/zip-lookup',
+		param: 'zip',
+		one: 'ZIP code',
+		fields: ['zip', 'lat', 'lng', 'city', 'state_id', 'state_name', 'county_fips', 'county_name', 'population',
+			'timezone', 'zip_area', 'approximate', 'military'],
+	},
+	county: {
+		path: '/api/geo/county-lookup',
+		param: 'county',
+		one: 'county',
+		fields: ['county_fips', 'county_name', 'county_full', 'state_id', 'state_name', 'lat', 'lng', 'population',
+			'timezone'],
+	},
+	city: {
+		path: '/api/geo/city-lookup',
+		param: 'city',
+		one: 'place',
+		fields: ['city', 'city_ascii', 'type', 'state_id', 'state_name', 'county_fips', 'county_name', 'lat', 'lng',
+			'population', 'timezone', 'zip_count', 'zip_codes', 'place_fips', 'gnis_id'],
+	},
+};
+
+const LOOKUP_REASONS: Record<string, string> = {
+	not_a_zip: 'This is not a ZIP code: write 5 digits, such as 60601, or ZIP+4. Nothing was charged.',
+	unknown_zip: 'This ZIP code is not in use, so nothing was charged.',
+	not_a_county: 'This is not a county: write a FIPS code, such as 17031, or a name with its state, such as Cook County, IL. Nothing was charged.',
+	unknown_fips: 'No county has this FIPS code, so nothing was charged.',
+	unknown_county: 'No county of this name is in that state, so nothing was charged.',
+	not_a_city: 'This is not a place: write a name with its state, such as Chicago, IL, a Census place code or a USGS ID. Nothing was charged.',
+	unknown_code: 'No place has this Census place code or USGS ID, so nothing was charged.',
+	unknown_city: 'No place of this name is there, so nothing was charged.',
+	unknown_state: 'The state was not recognized: write it as IL or Illinois. Nothing was charged.',
+};
+
+/**
+ * One US ZIP code, county or place → its row of Geloky's US database, with GET /api/geo/zip-lookup, county-lookup or
+ * city-lookup. $0.001 when it is found; an item not found costs nothing and comes back with found: false, its
+ * reason, and for a name several states share, the candidates.
+ */
+async function lookUp(this: IExecuteFunctions, kind: 'zip' | 'county' | 'city', parameter: string, i: number): Promise<IDataObject> {
+	const spec = LOOKUPS[kind];
+	const input = String(this.getNodeParameter(parameter, i, '') ?? '').trim();
+	const none: IDataObject = { found: false, input };
+	for (const field of spec.fields) {
+		none[field] = null;
+	}
+	if (!input) {
+		return { ...none, cost_usd: 0, message: `The ${spec.one} is empty, so nothing was looked up or charged.` };
+	}
+	const answer = await gelokyRequest.call(this, spec.path, { [spec.param]: input }, i);
+	if (answer.notFound !== undefined) {
+		return { ...none, cost_usd: 0, message: answer.notFound };
+	}
+	const data = (answer.data ?? {}) as IDataObject;
+	const result = ((Array.isArray(data.results) ? data.results : []) as IDataObject[])[0];
+	if (!result || result.found !== true) {
+		const reason = String(result?.reason ?? '');
+		const candidates = Array.isArray(result?.candidates) ? (result?.candidates as IDataObject[]) : [];
+		if (reason === 'ambiguous') {
+			const states = new Set(candidates.map((c) => String(c.state_id)));
+			return {
+				...none,
+				reason,
+				candidates,
+				cost_usd: 0,
+				message: `${candidates.length} ${kind === 'county' ? 'counties' : 'places'} have this name: add ${kind === 'city' && states.size === 1 ? 'the county, such as Kailua, Hawaii County, HI' : 'the state'}. Nothing was charged.`,
+			};
+		}
+		return { ...none, reason: reason || null, cost_usd: 0, message: LOOKUP_REASONS[reason] ?? `Geloky found no such ${spec.one}, so nothing was charged.` };
+	}
+	const out: IDataObject = { found: true, input };
+	for (const field of spec.fields) {
+		out[field] = result[field] === undefined ? null : result[field];
+	}
+	return { ...out, data_release: data.release ?? null, cost_usd: round(Number(data.cost_usd ?? 0), 3) };
+}
+
+export async function lookUpZipCode(this: IExecuteFunctions, i: number): Promise<IDataObject> {
+	return lookUp.call(this, 'zip', 'zipCode', i);
+}
+
+export async function lookUpCounty(this: IExecuteFunctions, i: number): Promise<IDataObject> {
+	return lookUp.call(this, 'county', 'county', i);
+}
+
+export async function lookUpCity(this: IExecuteFunctions, i: number): Promise<IDataObject> {
+	return lookUp.call(this, 'city', 'city', i);
 }

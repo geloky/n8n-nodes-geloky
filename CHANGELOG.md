@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+- Clean Address, under Geocoding: an address as it was typed, in any country, back in one spelling and split into
+  `street`, `unit`, `city`, `state`, `zip` (filled in or corrected), `zip4`, `country` and `country_code`, with
+  `clean_address` on one line, its point, a `status` (OK, Check or Not found), `notes` on what changed and
+  `duplicate_of` for an address an earlier item of the run already had, however it was typed. With
+  `GET /api/geo/geocode?clean=1`: $0.002 an address; an empty one or a placeholder such as n/a costs nothing.
+- Look Up ZIP Code (under ZIP Code), Look Up County and Look Up City (two new resources, County and City): a US ZIP
+  code's, county's or city's row of Geloky's US databases, with `GET /api/geo/zip-lookup`, `county-lookup` and
+  `city-lookup`: the centre point (`lat`, `lng`), state, county and its FIPS code, population and time zone; a ZIP
+  code's `zip_area`, `approximate` and `military` flags; a county's full name; a city's type, ZIP codes, Census place
+  code and USGS ID; and `data_release`. A county or a city is found by its name and state (a city also by its Census
+  place code or USGS ID); a name several states share comes back with its `candidates`. $0.001 when found; an item not
+  found costs nothing.
+
 ## 0.3.0
 
 - Calculate Route: the road route through 2 to 25 stops in the order given, each an address or a point, with
