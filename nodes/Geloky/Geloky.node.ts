@@ -106,6 +106,16 @@ const EXTRA_COLUMNS_OPTION = {
 		'Columns to add to each result, for $0.001 more a lookup whichever you choose. match_level comes with them.',
 };
 
+/** US demographics for Geocode Address and Reverse Geocode: the API's demographics=1 (growth plan #22) */
+const DEMOGRAPHICS_OPTION = {
+	displayName: 'US Demographics',
+	name: 'demographics',
+	type: 'boolean' as const,
+	default: false,
+	description:
+		"Whether to add the US Census Bureau's figures for the place's neighbourhood: population, households, median age, income and home value (with margins of error), rent, homeowners, education, unemployment and poverty. US only. $0.001 more when figures are found.",
+};
+
 export class Geloky implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Geloky',
@@ -397,7 +407,7 @@ export class Geloky implements INodeType {
 						operation: ['geocode', 'reverseGeocode'],
 					},
 				},
-				options: [EXTRA_COLUMNS_OPTION],
+				options: [EXTRA_COLUMNS_OPTION, DEMOGRAPHICS_OPTION],
 			},
 
 			// Calculate Distance

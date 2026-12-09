@@ -65,6 +65,16 @@ addresses.
 (`tract`, `block_group`) and the congressional district (`district`). `match_level` comes with them. A lookup with
 extra columns costs $0.002, whichever you choose.
 
+**US Demographics**, an option of Geocode Address and Reverse Geocode, adds a `demographics` object with the US Census
+Bureau's American Community Survey figures for the place's neighbourhood, as the
+[API](https://geloky.com/help-api#demographics) gives them: `area` (`block group`, or `tract` where the block group has
+no figures), `geoid`, `years` (`2020-2024`), `population`, `households`, `persons_per_household`, `age_median`,
+`income_median` and `home_value_median` with their margins of error (`income_median_moe`, `home_value_median_moe`),
+`income_100k_share`, `rent_median`, `homeowners_share`, `college_share`, `unemployment_rate` and `poverty_share`
+(percentages), and `from_tract`, the figures taken from the tract because the block group has none. A place outside
+the US, or found only as a city or a ZIP code, gets `area: null` and a `note` saying why, and costs nothing more; a
+place with figures costs $0.001 more.
+
 Calculate has options for the vehicle (car, truck or walking), the units (miles or kilometers) and the route
 (fastest or shortest). With no road between the two ends, the distance is a straight line, `straight_line` is
 `true`, and there is no travel time.
@@ -188,6 +198,7 @@ Copy this and paste it into an empty workflow, then pick your Geloky credential 
 
 ## Version history
 
+- 0.5.0: US Demographics on Geocode Address and Reverse Geocode.
 - 0.4.0: Clean Address, under Geocoding; Look Up ZIP Code, Look Up County and Look Up City, under
   ZIP Code and the new County and City resources.
 - 0.3.0: Calculate Route, Find Nearest Location and Find ZIP Codes Within Radius, and Extra Columns on Geocode Address

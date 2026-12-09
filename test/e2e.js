@@ -8,7 +8,7 @@
  *   GELOKY_BASE=http://localhost:1000 GELOKY_TEST_KEY=... GELOKY_EMPTY_KEY=... GELOKY_LOW_KEY=... \
  *     node test/e2e.js
  *
- * GELOKY_TEST_KEY needs about $0.05, GELOKY_EMPTY_KEY a balance of 0 and GELOKY_LOW_KEY $0.002.
+ * GELOKY_TEST_KEY needs about $0.06, GELOKY_EMPTY_KEY a balance of 0 and GELOKY_LOW_KEY $0.002.
  * The node always calls https://geloky.com; the test copy of dist/ points it at GELOKY_BASE.
  * n8n runs with --network host, so GELOKY_BASE must be reachable from this machine; a NAME.localhost base (a
  * worktree's own site) is added to the container's hosts file.
@@ -297,6 +297,61 @@ const CASES = [
 			assert.match(String(out[0].district), /^NY-\d+$/);
 			assert.equal(out[0].match_level, 'point');
 			assert.equal(out[0].cost_usd, 0.002);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: geocode with US demographics',
+			[{ address: '5614 22nd Ave NW, Seattle, WA' }, { address: 'Toronto, ON, Canada' }, { address: '' }],
+			{
+				resource: 'geocoding',
+				operation: 'geocode',
+				address: '={{ $json.address }}',
+				options: { demographics: true },
+			},
+		),
+		// growth plan #22: $0.001 more only for the place with figures
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 3);
+			const d = out[0].demographics;
+			assert.equal(out[0].found, true);
+			assert.equal(d.area, 'block group');
+			assert.match(d.geoid, /^53033\d{7}$/);
+			assert.equal(d.years, '2020-2024');
+			assert.ok(d.population > 0 && Number.isInteger(d.population), String(d.population));
+			assert.ok(d.income_median > 0, String(d.income_median));
+			assert.ok(Array.isArray(d.from_tract));
+			assert.equal('timezone' in out[0], false, 'no extra columns unless asked');
+			assert.equal(out[0].cost_usd, 0.002);
+			assert.equal(out[1].found, true);
+			assert.deepEqual(out[1].demographics, { area: null, note: 'Outside the US' });
+			assert.equal(out[1].cost_usd, 0.001);
+			assert.equal(out[2].demographics, null);
+			assert.equal(out[2].cost_usd, 0);
+		},
+	},
+	{
+		wf: workflow(
+			'v2: reverse geocode with a county and US demographics',
+			[{ lat: '40.748377', lon: '-73.984854' }],
+			{
+				resource: 'geocoding',
+				operation: 'reverseGeocode',
+				latitude: '={{ $json.lat }}',
+				longitude: '={{ $json.lon }}',
+				options: { extraColumns: ['county'], demographics: true },
+			},
+		),
+		cost: 0.003,
+		check: (out) => {
+			assert.equal(out.length, 1);
+			assert.equal(out[0].found, true);
+			assert.equal(out[0].county_fips, '36061');
+			assert.equal(out[0].demographics.area, 'block group');
+			assert.match(out[0].demographics.geoid, /^36061\d{7}$/);
+			assert.ok(out[0].demographics.households > 0);
+			assert.equal(out[0].cost_usd, 0.003);
 		},
 	},
 	{

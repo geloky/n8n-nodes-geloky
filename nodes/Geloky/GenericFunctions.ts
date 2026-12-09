@@ -153,10 +153,27 @@ const extrasOf = (groups: string[], row: IDataObject | null): IDataObject => {
 	return out;
 };
 
+/**
+ * US demographics (growth plan #22): the API's demographics=1 adds a `demographics` object to an answer, the US Census
+ * Bureau's figures for the place's block group (https://geloky.com/help-api#demographics), or `area` null and a
+ * `note` saying why there are none, such as "Outside the US". $0.001 more only when there are figures.
+ */
+const wantsDemographics = (options: IDataObject): boolean => options.demographics === true;
+
+/** The demographics object of an answer row, as the API gives it; null when it has none. */
+const demographicsOf = (row: IDataObject | null): IDataObject | null =>
+	row && row.demographics && typeof row.demographics === 'object' ? (row.demographics as IDataObject) : null;
+
+/** What US demographics add to a lookup's price: $0.001 when the answer has figures. */
+const demographicsPrice = (demographics: IDataObject | null): number =>
+	demographics && typeof demographics.area === 'string' && demographics.area !== '' ? PRICE_USD : 0;
+
 /** Address → latitude and longitude, with GET /api/geo/geocode; extra columns with fields=. */
 export async function geocodeAddress(this: IExecuteFunctions, i: number): Promise<IDataObject> {
 	const address = String(this.getNodeParameter('address', i, '') ?? '').trim();
-	const groups = extraGroups(this.getNodeParameter('options', i, {}) as IDataObject);
+	const options = this.getNodeParameter('options', i, {}) as IDataObject;
+	const groups = extraGroups(options);
+	const demographics = wantsDemographics(options);
 	const price = round((groups.length ? 2 : 1) * PRICE_USD, 3);
 	const none = {
 		found: false,
@@ -167,6 +184,7 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 		matched_address: null,
 		map_url: null,
 		...extrasOf(groups, null),
+		...(demographics ? { demographics: null } : {}),
 	};
 	if (!address) {
 		return {
@@ -179,6 +197,9 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 	const qs: IDataObject = { address };
 	if (groups.length) {
 		qs.fields = groups.join(',');
+	}
+	if (demographics) {
+		qs.demographics = 1;
 	}
 	const answer = await gelokyRequest.call(this, '/api/geo/geocode', qs, i);
 	const row = firstRow(answer.data);
@@ -203,7 +224,8 @@ export async function geocodeAddress(this: IExecuteFunctions, i: number): Promis
 		matched_address: String(row.address ?? ''),
 		map_url: mapUrl(latitude, longitude),
 		...extrasOf(groups, row),
-		cost_usd: price,
+		...(demographics ? { demographics: demographicsOf(row) } : {}),
+		cost_usd: round(price + (demographics ? demographicsPrice(demographicsOf(row)) : 0), 3),
 	};
 }
 
@@ -282,7 +304,9 @@ export async function cleanAddress(this: IExecuteFunctions, i: number, state: ID
 export async function reverseGeocode(this: IExecuteFunctions, i: number): Promise<IDataObject> {
 	const rawLatitude = this.getNodeParameter('latitude', i, '');
 	const rawLongitude = this.getNodeParameter('longitude', i, '');
-	const groups = extraGroups(this.getNodeParameter('options', i, {}) as IDataObject);
+	const options = this.getNodeParameter('options', i, {}) as IDataObject;
+	const groups = extraGroups(options);
+	const demographics = wantsDemographics(options);
 	const price = round((groups.length ? 2 : 1) * PRICE_USD, 3);
 	const none = {
 		found: false,
@@ -294,6 +318,7 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 		plus_code: null,
 		map_url: null,
 		...extrasOf(groups, null),
+		...(demographics ? { demographics: null } : {}),
 	};
 	if (blank(rawLatitude) || blank(rawLongitude)) {
 		return {
@@ -322,6 +347,9 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 	if (groups.length) {
 		qs.fields = groups.join(',');
 	}
+	if (demographics) {
+		qs.demographics = 1;
+	}
 	const answer = await gelokyRequest.call(this, '/api/geo/reverse-geocode', qs, i);
 	const row = firstRow(answer.data);
 	if (!row || blank(row.address)) {
@@ -330,7 +358,8 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 			latitude,
 			longitude,
 			...extrasOf(groups, row),
-			cost_usd: price,
+			...(demographics ? { demographics: demographicsOf(row) } : {}),
+			cost_usd: round(price + (demographics ? demographicsPrice(demographicsOf(row)) : 0), 3),
 			message: answer.notFound ?? 'Geloky found no address near this point.',
 		};
 	}
@@ -348,7 +377,8 @@ export async function reverseGeocode(this: IExecuteFunctions, i: number): Promis
 		plus_code: row.plus_code ?? null,
 		map_url: mapUrl(latitude, longitude),
 		...extrasOf(groups, row),
-		cost_usd: price,
+		...(demographics ? { demographics: demographicsOf(row) } : {}),
+		cost_usd: round(price + (demographics ? demographicsPrice(demographicsOf(row)) : 0), 3),
 	};
 }
 

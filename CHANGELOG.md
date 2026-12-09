@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- US Demographics on Geocode Address and Reverse Geocode: a `demographics` object with the US Census Bureau's American
+  Community Survey 2020-2024 figures for the place's block group (the tract where the block group has none): people,
+  households, age, income and home value with margins of error, rent, homeowners, education, unemployment and
+  poverty, with the API's `demographics=1`. $0.001 more for a place with figures; one outside the US, or found only as
+  a city or a ZIP code, gets `area: null` and a `note`, and costs nothing more.
+
 ## 0.4.0
 
 - Clean Address, under Geocoding: an address as it was typed, in any country, back in one spelling and split into
