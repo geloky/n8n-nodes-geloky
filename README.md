@@ -198,6 +198,7 @@ Copy this and paste it into an empty workflow, then pick your Geloky credential 
 
 ## Version history
 
+- 0.5.1: The codex file names node version 2.0, as n8n's review asked. The node is unchanged.
 - 0.5.0: US Demographics on Geocode Address and Reverse Geocode.
 - 0.4.0: Clean Address, under Geocoding; Look Up ZIP Code, Look Up County and Look Up City, under
   ZIP Code and the new County and City resources.

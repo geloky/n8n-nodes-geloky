@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- The node's codex file (`Geloky.node.json`) gives `nodeVersion` 2.0, the version new nodes get since 0.3.0, as n8n's
+  review asked. The node itself is unchanged.
+
 ## 0.5.0
 
 - US Demographics on Geocode Address and Reverse Geocode: a `demographics` object with the US Census Bureau's American
